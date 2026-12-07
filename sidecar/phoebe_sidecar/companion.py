@@ -174,12 +174,13 @@ class CompanionRuntime:
             self.voice.mic_status_changed.connect(lambda _ok, text: self.queue(self.note(text, "microphone")))
             self.voice.tts_status_changed.connect(lambda _ok, text: self.queue(self.note(text, "voice")))
         if microphone:
+            self.voice.input_device = str(self.hub.settings().get("audio_input_device") or "")
             if self.voice._whisper_model is None:
                 await self.note("Loading local Whisper model…", "microphone")
                 await asyncio.to_thread(self.voice.ensure_whisper_loaded)
             if self.voice._mic_stream is None:
                 import sounddevice
-                opened = await asyncio.to_thread(self.voice._open_mic_stream, sounddevice)
+                opened = await asyncio.to_thread(self.voice._open_mic_stream, sounddevice, self.voice.input_device)
                 if opened is None:
                     raise ValueError("No usable microphone detected. Check Windows sound input settings.")
 
@@ -378,6 +379,11 @@ class CompanionRuntime:
         if action in ("start_live", "start_live_full"):
             full_mode = action == "start_live_full"
             settings = self.hub.settings()
+            if full_mode and not settings.get("openclaw_enabled"):
+                self.hub.store.update_settings({"openclaw_enabled": True})
+                await self.hub.broadcast("settings.changed", {"settings": self.hub.public_settings()})
+                await self.hub.agent.publish()
+                settings = self.hub.settings()
             if self.live is None:
                 if not settings.get("gemini_api_key"):
                     raise ValueError("Add your Gemini API key in Companion settings first.")
@@ -389,7 +395,15 @@ class CompanionRuntime:
                 class ApprovedController:
                     def run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
                         return runtime.run_pc(name, args)
-                self.live = LiveBrain(settings["gemini_api_key"], settings["live_model"], settings["live_voice"], controller=ApprovedController())
+                controller = ApprovedController() if settings.get("pc_control_enabled") else None
+                self.live = LiveBrain(
+                    settings["gemini_api_key"],
+                    settings["live_model"],
+                    settings["live_voice"],
+                    controller=controller,
+                    input_device=str(settings.get("audio_input_device") or ""),
+                    output_device=str(settings.get("audio_output_device") or ""),
+                )
                 persona = (self.persona() or "You are Phoebe Chubby, a witty, playful desktop pet. Keep spoken replies natural and concise.")
                 if full_mode or settings.get("live_continuous_screen") or settings.get("live_continuous_pc_audio"):
                     persona += " When screen or PC audio sharing is active, watch the live frames / screen notes and listen to [PC audio notes] naturally to react and answer with real detail."
@@ -526,7 +540,12 @@ class CompanionRuntime:
             from .legacy.pc_audio import PcAudioListener
             continuous = text == "continuous" or bool(self.hub.settings().get("live_continuous_pc_audio"))
             deadline = float("inf") if continuous else time.monotonic() + 60
-            self.pc_audio = PcAudioListener(self.hub.settings()["gemini_api_key"], lambda text, _interesting, _hint: self.queue(self.audio_note(text, deadline)), is_suppressed=lambda: self.speaking)
+            self.pc_audio = PcAudioListener(
+                self.hub.settings()["gemini_api_key"],
+                lambda text, _interesting, _hint: self.queue(self.audio_note(text, deadline)),
+                is_suppressed=lambda: self.speaking,
+                output_device=str(self.hub.settings().get("audio_output_device") or ""),
+            )
             self.deadlines["audio"] = deadline
             self.pc_audio.start()
             if not math.isinf(deadline):
@@ -586,14 +605,17 @@ class CompanionRuntime:
             await self.note(text, "audio")
 
     async def configure(self) -> None:
-        if self.hub.settings().get("pet_blindfold", True):
+        s = self.hub.settings()
+        if s.get("pet_blindfold", True):
             await self.stop_capture("screen")
-        if not self.hub.settings().get("voice_enabled"):
+        if not s.get("voice_enabled"):
             await self.voice_manager.stop()
             if self.voice:
                 voice, self.voice = self.voice, None
                 await asyncio.to_thread(voice.shutdown)
-        if not self.hub.settings().get("pc_control_enabled"):
+        elif self.voice:
+            self.voice.input_device = str(s.get("audio_input_device") or "")
+        if not s.get("pc_control_enabled"):
             for _record, future in self.pending.values():
                 if not future.done():
                     future.set_result(False)

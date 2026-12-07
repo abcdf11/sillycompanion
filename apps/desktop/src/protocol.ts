@@ -71,6 +71,8 @@ export const settingsSchema = z.object({
   gpt_sovits_ref_audio: z.string().default(''),
   gpt_sovits_prompt_text: z.string().default(''),
   gpt_sovits_lang: z.string().default('en'),
+  audio_input_device: z.string().default(''),
+  audio_output_device: z.string().default(''),
   pc_control_enabled: z.boolean(), legacy_persona_enabled: z.boolean(),
   gemini_api_key: z.boolean(), live_model: z.string(), live_voice: z.string(),
   live_auto_start: z.boolean().default(false),
@@ -409,6 +411,14 @@ const promptSchema = z.object({
   usage: z.object({ prompt_tokens: z.number(), completion_tokens: z.number(), total_tokens: z.number(), measured: z.literal(true) }).optional(),
 });
 export type Prompt = z.infer<typeof promptSchema>;
+export const audioDeviceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  hostapi: z.string().default(''),
+  is_default: z.boolean().default(false),
+});
+export type AudioDevice = z.infer<typeof audioDeviceSchema>;
+
 const payloads = {
   'hello.ok': z.object({ server_version: z.string(), protocol: z.literal(1) }),
   'state.snapshot': snapshotSchema,
@@ -425,6 +435,7 @@ const payloads = {
   'avatar.action': z.object({ action: z.string(), chat_id: z.string().optional() }),
   'avatar.viseme': z.object({ amplitude: z.number().min(0).max(1), viseme: z.enum(['sil', 'aa', 'ih', 'ou', 'ee', 'oh']).optional() }),
   'companion.state': companionSchema,
+  'audio.devices': z.object({ inputs: z.array(audioDeviceSchema), outputs: z.array(audioDeviceSchema), error: z.string().nullable().optional() }),
   'character.saved': z.object({ character: characterSchema }),
   'character.detail': z.object({ character_id: z.string(), card: z.record(z.string(), z.unknown()) }),
   'character.exported': z.object({ character_id: z.string(), filename: z.string(), data_base64: z.string() }),
@@ -525,6 +536,7 @@ export interface Requests {
   'context.active_window': { title: string };
   'prompt.inspect': { chat_id: string };
   'companion.control': { action: CompanionAction; text?: string };
+  'audio.list_devices': Record<string, never>;
   'approval.decide': { call_id: string; allow: boolean };
 }
 export type CompanionAction = 'start_live' | 'start_live_full' | 'stop_live' | 'ptt_start' | 'ptt_stop' | 'mic_start' | 'mic_stop' | 'install_whisper' | 'check_screen' | 'share_screen' | 'listen_pc' | 'stop_screen' | 'stop_pc' | 'web_start' | 'web_login' | 'web_finish' | 'web_stop' | 'poke' | 'grab' | 'stop_speaking';

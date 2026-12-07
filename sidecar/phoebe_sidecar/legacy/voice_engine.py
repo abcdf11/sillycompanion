@@ -155,6 +155,7 @@ class VoiceEngine(QObject):
         self._audio_queue: queue.Queue[np.ndarray] = queue.Queue()
         self._mic_stream: Any = None
         self._mic_available = False
+        self.input_device: str = ""
 
         self._init_mixer()
 
@@ -494,26 +495,26 @@ class VoiceEngine(QObject):
     # STT / VAD / Barge-In internals
     # ------------------------------------------------------------------
     @staticmethod
-    def _pick_input_device(sd: Any) -> Any:
-        """PHOEBE_MIC_DEVICE may be a device index or part of its name; default otherwise."""
-        wanted = os.environ.get("PHOEBE_MIC_DEVICE", "").strip()
-        if not wanted:
+    def _pick_input_device(sd: Any, wanted: str = "") -> Any:
+        """Select a configured input device (UI setting or PHOEBE_MIC_DEVICE), or default."""
+        spec = (wanted or os.environ.get("PHOEBE_MIC_DEVICE", "")).strip()
+        if not spec:
             return None
-        if wanted.isdigit():
-            return int(wanted)
-        for idx, dev in enumerate(sd.query_devices()):
-            if dev.get("max_input_channels", 0) > 0 and wanted.lower() in str(dev.get("name", "")).lower():
-                return idx
-        logger.warning("PHOEBE_MIC_DEVICE=%r not found; using the default microphone.", wanted)
-        return None
+        from ..voice.devices import resolve_audio_device
 
-    def _open_mic_stream(self, sd: Any) -> tuple[str, int] | None:
+        idx = resolve_audio_device(sd, spec, "input")
+        if idx is None:
+            logger.warning("Configured microphone %r not found; using system default.", spec)
+        return idx
+
+    def _open_mic_stream(self, sd: Any, device_spec: str | None = None) -> tuple[str, int] | None:
         """Open the mic at a rate it supports and resample to 16 kHz in 512-sample chunks.
 
         Many Windows / Bluetooth mics reject 16 kHz outright, so try the device's
         native rate first and resample here instead of failing.
         """
-        device = self._pick_input_device(sd)
+        chosen = device_spec if device_spec is not None else getattr(self, "input_device", "")
+        device = self._pick_input_device(sd, chosen)
         try:
             info = sd.query_devices(device, kind="input")
         except Exception as exc:

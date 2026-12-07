@@ -78,6 +78,15 @@ def discover_openclaw_token(
         token_files.append(Path(legacy_root) / ".openclaw_token")
     if data_dir is not None:
         token_files.append(Path(data_dir) / ".openclaw_token")
+    here = Path(__file__).resolve()
+    for anc_idx in (3, 4):
+        if anc_idx < len(here.parents):
+            cand = here.parents[anc_idx] / ".openclaw_token"
+            if cand not in token_files:
+                token_files.append(cand)
+    cwd_tok = Path.cwd() / ".openclaw_token"
+    if cwd_tok not in token_files:
+        token_files.append(cwd_tok)
     for token_file in token_files:
         try:
             if token_file.is_file():
@@ -195,6 +204,12 @@ class OpenClawAgent:
             detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
         except Exception:
             detail = str(exc)
+        if exc.code == 403:
+            hint = (
+                "OpenClaw HTTP 403 Forbidden — check that gateway.http.endpoints.chatCompletions.enabled "
+                "and token scopes/permissions are allowed in ~/.openclaw-phoebe/openclaw.json"
+            )
+            return self._redact(f"{hint} ({detail})" if detail else hint, token)
         return self._redact(f"OpenClaw HTTP error: {detail or exc}", token)
 
     async def check_health(self) -> dict[str, Any]:
