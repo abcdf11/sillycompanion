@@ -1,8 +1,12 @@
 {
   "name": "sillycompanion",
   "version": "0.3.0",
+  "license": "MIT",
   "private": true,
-  "workspaces": ["apps/desktop", "tools/sillytavern-compat"],
+  "workspaces": [
+    "apps/desktop",
+    "tools/sillytavern-compat"
+  ],
   "scripts": {
     "dev": "node tools/desktop.mjs dev",
     "dev:web": "npm run dev --workspace @sillycompanion/desktop",
