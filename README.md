@@ -1,103 +1,90 @@
 # SillyCompanion
 
-Tauri v2 + React/TypeScript desktop companion with a bundled Python AI service.
-This merges the original Phoebe services into the new desktop shell. Existing
-`python main.py` shortcuts now enter SillyCompanion; `--legacy` preserves the original PyQt
-application. See [merged features and permissions](docs/LEGACY_MERGE.md).
-Product scope: [accepted brief](docs/PRODUCT_BRIEF.md).
+**SillyCompanion** is a standalone, local-first, cross-platform **desktop AI pet and SillyTavern-style workbench** for companion agents.
 
-> **Architecture:** see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the dual-window
-> design, monorepo layout and the full WebSocket / Tauri IPC event contract.
+Built with **Tauri v2 (Rust)**, **React / strict TypeScript**, and a bundled **Python FastAPI AI sidecar**, SillyCompanion pairs a transparent, always-on-top desktop avatar overlay with a multi-backend roleplay studio, World Info engine, episodic memory, voice/Live runtime, and approval-gated MCP / OpenClaw automation—with no external SillyTavern server or system Python required in packaged releases.
 
-## Monorepo
+> Existing root `python main.py` shortcuts now enter SillyCompanion; `--legacy` preserves the original PyQt application. See [Legacy Merge & Permissions](docs/LEGACY_MERGE.md), [Product Brief](docs/PRODUCT_BRIEF.md), [Architecture & Wire Contracts](docs/ARCHITECTURE.md), and [SillyTavern Compatibility](docs/SILLYTAVERN_COMPATIBILITY.md).
+
+---
+
+## Features
+
+### Transparent Desktop Pet & Modular Avatars
+- **Native Click-Through Overlay:** Always-on-top transparent pet window with adaptive native cursor polling and alpha-masked hit regions (`HitRegion` + `AlphaMask`), allowing full click-through over empty space and immediate interaction recovery over opaque pixels.
+- **Desktop Embodiment:** Smooth dragging, DPI-safe cursor tracking, hopping roam, anonymous foreground titlebar perching (uses window rectangle geometry only—never reads titles or pixels), eye tracking, breathing/blinking, speech bubbles, head pats, quick-reply pills, keyboard accessibility, and reduced-motion support.
+- **Modular Renderers:** Supports layered 2D rigs (`LayeredRenderer`), bounded-FPS sprite sheets (`SpriteRenderer`), lazy-loaded Pixi **Live2D** (`Live2DRenderer`, with user-supplied `live2dcubismcore.min.js` and safe fallbacks), and lazy-loaded Three.js / WebGL2 **3D VRM** (`VrmRenderer`) with emotion/action tags and timed lip-sync visemes.
+
+### SillyTavern-Style Roleplay & Workbench
+- **Character Cards & Lineage Chats:** V1/V2/V3 PNG (`chara` + `ccv3` metadata) and JSON import/editor/export preserving unknown extension fields, alternate greetings, message swipes, atomic conversation branching, chat history/rename/delete, and SillyTavern JSONL export/import.
+- **World Info / Lorebooks:** Global and embedded card lorebooks with keyword/bounded-regex matching, all four secondary-key logics (`AND_ANY`, `AND_ALL`, `NOT_ANY`, `NOT_ALL`), recursion, timed sticky/cooldown/delay state, inclusion groups/scoring, `>=` token-budget cutoffs, and multi-depth injection.
+- **Prompt Workbench & Inspector:** Drag-and-drop reorderable prompt blocks, Author's Note at depth, SillyTavern macros & variables, `tiktoken` token counting, Chat Completion preset JSON import/export, and a live **Prompt Inspector** showing token budgets, block attribution, lorebook activations, episodic memories, and Data Bank hits.
+- **Swiss-Army-Knife Workbench Tools:**
+  - **Multi-Character Group Chats** (`natural`, `list`, `pooled`, and `manual` speaker turns, muted members, self-response control, per-speaker message attribution).
+  - **Regex Post-Processing Scripts** (`user_input`, `ai_output`, `prompt` placements, depth bounds, trim strings).
+  - **STscript & Quick Replies** (pipe-chained commands with `{{pipe}}`, `/setvar`, `/getvar`, `/addvar`, `/flushvar`, `/roll`, `/if`, `/echo`, `/emote`, `/action`, `/walk`, `/clear`, `/agent`, `/task`, `/imagine`, `/translate`, `/send`).
+  - **Scoped Data Bank (File RAG)** (chunked file/text indexing and retrieval scoped to `global`, `character`, or `chat`).
+  - **Built-In Extensions:** Image Generation (`pollinations`, Automatic1111, ComfyUI, OpenAI) served via authenticated `/generated/{filename}` routes, and Translation (`llm`, LibreTranslate, DeepL) per message or manually.
+  - **Multi-Language UI (`i18n`):** English (`en`), Tiếng Việt (`vi`), 日本語 (`ja`), 中文 (`zh`), 한국어 (`ko`), Español (`es`), Français (`fr`), and Deutsch (`de`).
+
+### Chat & Direct Text Completion Backends
+- **19-Provider Catalog:** Switch cleanly between LiteLLM **Chat Completion** routes (LM Studio, Ollama, OpenAI, Anthropic, Gemini, OpenRouter, etc.) and direct async **Text Completion** drivers (**KoboldCpp**, **llama.cpp**, **Oobabooga / TabbyAPI / vLLM**, **NovelAI**, **AI Horde**).
+- **Instruct Templates & Model Presets:** Built-in Instruct formatting (`chatml`, `llama3`, `gemma`, `mistral`, `deepseek`, `raw`), 8 model-family sampler/instruct presets, live backend model discovery, and extended samplers (`DRY`, `XTC`, `Mirostat`, `typical_p`, `top_a`, `tfs`, `smoothing_factor`, banned tokens, stop strings).
+
+### Voice, Vision, Memory & Safe Agent Automation
+- **Voice & Gemini Live:** Local Whisper STT push-to-talk/toggle microphone with VAD fallback, modular TTS (**Edge**, **Kokoro**, **ElevenLabs**, **GPT-SoVITS**) with timed visemes (`sil`, `aa`, `ih`, `ou`, `ee`, `oh`), and opt-in **Gemini Live** sessions with selectable models/voices and OpenClaw task tools.
+- **Episodic Memory:** Durable SQLite WAL storage paired with semantic long-term memory recall (`LanceDB` with offline cosine fallback), search, reindexing, and per-character clearing.
+- **Security & Privacy Guardrails:**
+  - Built-in stdio **MCP** client, **OpenClaw** computer-use gateway, opt-in **Heartbeat** triggers (`interval`, `idle`, `app_change`), and task-scoped vision (`vision.py`).
+  - Card text, lorebooks, Data Bank excerpts, MCP outputs, and tool results are treated strictly as untrusted data; privileged executions gate on UI approvals (`PermissionBroker` with immutable `call_id` and argument hash verification).
+  - Loopback-only (`127.0.0.1`) sidecar binding with per-launch token authentication, origin checks, and secret redaction/boolean masking (`SECRET_KEYS`).
+  - One-click **Blindfold** mode immediately revokes vision grants and blocks screen/window sharing.
+
+---
+
+## Architecture & Monorepo Layout
 
 ```text
 studio/
   apps/desktop/
     src/
-      avatar/                 independent layered, sprite, lazy Live2D, lazy WebGL2 VRM renderers
-      lib/                    WebSocket client, state, desktop IPC adapter
-      pet/                    transparent overlay, bubble, quick reply, head pat, accessible controls
-      studio/                 chat, history/branching, avatars, characters, lorebooks, model/prompts, inspector
-      protocol.ts             typed requests and runtime-validated server events
+      avatar/                 layered, sprite, lazy Live2D, lazy WebGL2 VRM renderers
+      lib/                    WebSocket client, Zustand store, i18n, desktop IPC adapter
+      pet/                    transparent pet overlay, speech bubble, quick reply, controls
+      studio/                 chat, history/branching, workbench, avatars, characters, lorebooks, settings
+      protocol.ts             typed requests and Zod-validated server events
     src-tauri/
-      src/                    sidecar supervision, native hit testing, titlebar perching, tray/windows
+      src/                    sidecar supervision, alpha hit-testing, titlebar perching, tray/windows
       capabilities/           window permissions
-      tauri*.conf.json         development and installer resource configuration
+      tauri*.conf.json         development and installer configuration
   sidecar/
-    phoebe_sidecar/           FastAPI, LiteLLM, card parser, lorebook, prompts, avatar packs, tags, SQLite
-    tests/                    card/lorebook/M2/M3/security/chat/cancellation/prompt tests
-    tools/                    default card builder and frozen runtime builder
+    phoebe_sidecar/
+      backends/               19-provider catalog, 8 model presets, Instruct templates, direct text drivers
+      workbench/              regex scripts, STscript pipes, group chats, Data Bank RAG, image/translation
+      agent/                  MCP client, PermissionBroker, OpenClaw gateway, heartbeat, scoped vision
+      memory/                 LanceDB + local cosine episodic memory & embeddings
+      voice/                  Edge, Kokoro, ElevenLabs, GPT-SoVITS + timed visemes
+      legacy/                 adapted voice, Gemini Live, web/screen/PC helpers
+      app.py, llm.py, lorebook.py, prompt.py, cards.py, presets.py, store.py, protocol.py
+    tests/                    pytest suite (cards, lorebook, M2-M5, workbench, OpenClaw, security)
+    tools/                    default card builder and PyInstaller --onedir runtime packager
   tools/
-    desktop.mjs               Tauri launcher, including local Rust PATH discovery
-    smoke_ui.py               browser + real LiteLLM integration smoke test
-    sillytavern-compat/        executes the external reference PNG parser
-  docs/                       architecture, product brief, parity audit, screenshots
+    desktop.mjs               Tauri launcher with Rust PATH discovery
+    smoke_ui.py               Playwright + LiteLLM UI integration smoke test
+    test_tool_calling_live.py live MCP tool-calling check script
+    sillytavern-compat/       cross-check script against an external SillyTavern checkout
+  docs/                       ARCHITECTURE.md, PRODUCT_BRIEF.md, SILLYTAVERN_COMPATIBILITY.md, RELEASING.md
 ```
 
-## Milestone 1 implementation
+Both `PetWindow` and `StudioWindow` synchronize over versioned loopback WebSocket frames (`{v:1, type, id, re, ts, payload}`), while Python owns durable SQLite WAL state and Rust manages native windows, system tray, click-through hit testing, and sidecar lifecycle supervision. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full schemas and sequence diagrams.
 
-- Two native windows, tray toggle, hide-on-close Studio, and sidecar shutdown on quit.
-- Transparent always-on-top pet with native cursor polling and alpha/bubble/input hit
-  regions. DPI conversion uses physical native coordinates and logical DOM rectangles.
-- Existing Phoebe layers rendered on canvas with emotions, finite jump/nod/sway actions,
-  head pats, dragging, speech and quick reply. Sprite-sheet rendering has frame maps,
-  bounded FPS and finite/loop clips. No continuous redraw for a static idle avatar.
-- Shared chat stream, stop, regenerate/swipe, edit/delete and new chat; SQLite persistence.
-- Character V1/V2/V3 JSON and V2/V3 PNG import/export, plus card compatibility verifier.
-- LiteLLM provider/model/endpoint/key/sampler settings and common prompt macros.
-- Last LiteLLM-request inspector with block attribution and explicitly estimated tokens.
-- Loopback token auth, origin checks, bounded imports, schema validation, secret redaction
-  and reconnect snapshots that include live text and in-flight generations.
-- Frozen Python runtime builder and Tauri installer resource configuration.
+---
 
-Version 0.2 adds the original breathing/blinking/eye tracking, native hopping roam,
-Edge TTS, local Whisper push-to-talk, Gemini Live, website fallback, explicit screen /
-PC-audio sharing, approved computer/code/memory tools and local persona migration.
+## Quick Start (Development)
 
-Milestone 2 adds:
-- Character Card V2/V3 editor (including alternate greetings, depth prompt, and embedded lorebook entries) with strict unknown-extension preservation.
-- Chat history drawer, renaming, deletion, atomic conversation branching (preserving parent & swipes), and SillyTavern JSONL export/import.
-- Pure World Info / Lorebook engine (`lorebook.py`) with global & card lorebooks, keyword/bounded-regex matching, all 4 secondary-key logics, recursion, sticky/cooldown/delay, exact `>=` budget enforcement, multi-position injection, and activation traces in the Prompt Inspector.
-- Drag-and-drop reorderable prompt block manager, custom blocks, Author's Note at depth, and deterministic token-budget history pruning.
+Prerequisites: **Node.js 22.12+**, **Python 3.11+**, **stable Rust**, and OS Tauri prerequisites (Windows MSVC build tools + WebView2, macOS Xcode tools, or Linux WebKitGTK packages).
 
-Milestone 3 (SillyCompanion v0.3.0) adds:
-- Avatar pack manifest & registry (`avatars.py`) with authenticated `/avatar-pack/...` asset serving, sprite-sheet frame picker & clip preview (`AvatarPacksPanel.tsx`), and lazy-loaded `Live2DRenderer.tsx` + pure WebGL2 `VrmRenderer.tsx`.
-- Native Rust titlebar perching (`perching.rs` + `clickthrough.rs`) using anonymous foreground window geometry only (no window titles captured), mixed-DPI & multi-monitor safe clamping, plus floor fallback.
-- Accessible Pet controls (`tabIndex`, keyboard shortcuts `Enter`/`Space`/`S`/`R`/`P`/`Escape`, screen-reader labels, and `pet_reduced_motion` toggle).
-
-Milestone 4 adds:
-- Scoped one-time permission & approval broker (`agent/permissions.py`) with immutable `call_id`, `task_id`, canonical `args_hash`, and expiry; deny/timeout executes nothing.
-- Built-in pure `asyncio` stdio JSON-RPC 2.0 MCP client & tool registry (`agent/mcp_client.py`) with redacted `env`, timeouts, and 16 KiB output caps.
-- Native agent tool calling (`agent/tools.py`): the chat model calls connected MCP tools through LiteLLM function calling in a bounded loop (6 tool turns); every call needs UI approval, results return as untrusted data, and each step is shown in the chat (`chat.tool`) and audited.
-- Asynchronous heartbeat scheduler (`agent/heartbeat.py`, OFF by default) with quiet hours, cooldowns, deduplication, and `interval`/`idle`/`app_change` triggers. Proactive `chat` triggers speak first through a hidden system cue (no fake user turn).
-- Opt-in active-window title sharing (`share_active_window`, OFF by default, paused by Blindfold): a 1 Hz Rust watcher (`active_window.rs`) sends only the foreground title, debounced, with password/banking/sign-in/private windows replaced by "a private window" (re-filtered in `privacy.py`); it drives `app_change` triggers and `{{active_window}}`.
-- Opt-in task-scoped screen vision (`agent/vision.py`) blocked by Blindfold and revoked immediately after capture, plus durable SQLite task/event audit logs and the **Agent & MCP** Studio tab (`AgentPanel.tsx`).
-- OpenClaw computer-use agent gateway (`agent/openclaw.py`) behind `PermissionBroker` approvals, `/agent` & `/task` chat commands, and Gemini Live `do_task`/`task_status` tool hooks.
-- Selectable Gemini Live model & voice presets (`CompanionPanel.tsx`), serialized click-to-toggle Whisper STT mic + VAD fallback, and `pagehide`/`pageshow` reload resilience across both windows. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete system architecture and wire contracts.
-
-Milestone 5 adds:
-- Real 3D VRM (`three` + `@pixiv/three-vrm`) & Live2D (`pixi.js` + `pixi-live2d-display`, using user-supplied `live2dcubismcore.min.js` when installed and safe fallbacks otherwise).
-- Long-term episodic memory (`memory/` with LanceDB + offline cosine fallback), prompt injection, and settings management/search/reindex UI.
-- Modular voice adapters (`voice/`: Edge TTS, Kokoro, ElevenLabs `/with-timestamps`, GPT-SoVITS) with timed mouth visemes (`sil`, `aa`, `ih`, `ou`, `ee`, `oh`) across layered 2D, Live2D, and VRM.
-- SillyTavern polish: `tiktoken` token counting (`tokenizer.py`), lorebook inclusion groups/scoring (`lorebook.py`), and Chat Completion preset JSON import/export (`presets.py`).
-- Live MCP tool-calling check script (`tools/test_tool_calling_live.py`), multi-OS GitHub Actions release workflow (`.github/workflows/release.yml`), and signing/notarization guide ([RELEASING.md](docs/RELEASING.md)).
-
-Workbench & Direct Completion Backends add:
-- Direct async text-completion drivers (`backends/text_completion.py`) alongside LiteLLM (`koboldcpp`, `llamacpp`, `ooba_text`, `novelai`, `horde`), 19-provider catalog (`backends/catalog.py`), 8 model-family presets, Instruct formatting (`backends/instruct.py`), DRY/XTC/Mirostat/typical-p/top-a/TFS samplers, and live model discovery (`backend.list_models`).
-- Modular Workbench subsystems (`workbench/`): Regex post-processing (`regex_engine.py`), pipe-chained STscript & Quick Replies (`stscript.py`), multi-character Group Chats (`groups.py`), scoped File RAG Data Bank (`databank.py`), built-in Image Generation & Translation extensions (`extensions.py`), authenticated `/generated/{filename}` asset serving, and 8-language Studio UI i18n (`lib/i18n.ts`).
-
-Pending environment/key tasks: OS keychain secret encryption, running live tool tests against your LM Studio/cloud keys, installing `npm` + `lancedb` locally & rebuilding the installer, and supplying signing certificates / Live2D Cubism Core.
-See the [source-backed parity map](docs/SILLYTAVERN_COMPATIBILITY.md).
-
-## Scaffold and run Milestone 1
-
-Developer prerequisites: Node.js 22.12+ (or compatible newer LTS), Python 3.11+, stable
-Rust, and the Tauri desktop platform build prerequisites. Windows needs MSVC C++ build
-tools and WebView2; macOS needs Xcode tools; Linux needs WebKitGTK/system build packages.
-These are build requirements; the installer bundles the Python runtime.
-
-From the repository root in PowerShell:
+From `studio/` (Windows PowerShell):
 
 ```powershell
 python -m venv sidecar/.venv
@@ -106,57 +93,32 @@ npm ci
 npm run dev
 ```
 
-On macOS/Linux use `sidecar/.venv/bin/python`. `npm run dev` starts Vite and Tauri;
-Rust starts the venv sidecar, receives its random free port and keeps the per-launch
-authentication token in memory. Override `PHOEBE_PYTHON` only for a custom developer
-interpreter. The tray provides Studio, pet visibility and Quit actions.
+On macOS/Linux, substitute `sidecar/.venv/bin/python`. Override `PHOEBE_PYTHON` only to point development runs at a custom Python interpreter.
 
-In Studio → Model & prompts, choose the provider starting point, fill the exact model
-ID, API endpoint and optional key, then save. Local OpenAI-compatible servers usually
-use `openai/<loaded-model>` with their `/v1` URL. Ollama uses `ollama/<installed-model>`
-with its server URL. For cloud providers clear the local API base and enter the actual
-provider model ID and key. No model weights ship with M1.
+### First Launch Setup
+1. Open **Model & prompts** in Studio.
+2. Pick a backend preset from the 19-provider catalog (or choose **Backend driver** + **API mode** directly), enter or **Fetch Models**, and save settings.
+3. Chat from either the **Studio** dashboard or by clicking the **Desktop Pet** (`Enter` sends, `Shift+Enter` adds a newline, double-click Phoebe to toggle Studio, tray **Quit** exits both windows and the sidecar).
 
-Chat keys: Enter sends, Shift+Enter inserts a newline. Click Phoebe for quick reply /
-head pat, drag her to move, double-click to toggle Studio. Close Studio to keep the
-pet running; use the tray's Quit to stop both app and sidecar.
-
-## WebSocket / IPC contract
-
-The full tables are in [ARCHITECTURE.md](docs/ARCHITECTURE.md). Minimal flow:
-
-```text
-React -> Rust: sidecar_info() -> {port, token, ready, state, error}
-React -> Python: ws://127.0.0.1:<port>/ws?token=<token>
-React -> Python: hello -> hello.ok + state.snapshot
-React -> Python: chat.send -> chat.message(user), chat.message(streaming),
-                            avatar.emotion/action, chat.token*, chat.done
-Python -> both windows: every shared state mutation
-Pet -> Rust: set_hit_regions({rects: [bounds + optional alpha mask]})
-Pet -> Rust: set_clickthrough_enabled({enabled}) during native dragging
-Either window -> Rust: toggle_studio()
-Rust -> windows: sidecar://status (state/port/error; never the auth token)
-```
-
-Every WS frame is `{v:1,type,id,re,ts,payload}`. Requests are Pydantic-validated;
-received events are Zod-validated before state updates. A reconnect performs a fresh
-hello/snapshot. Frames are not replayed and chat sends are not automatically retried.
+---
 
 ## Verification
 
 ```powershell
+# Frontend TypeScript check & Vite bundle
 npm run build:web
+
+# Sidecar pytest suite
 ./sidecar/.venv/Scripts/python.exe -m pytest sidecar/tests -q
+
+# Native Rust hit-test / shell tests
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+# Cross-check SillyTavern card compatibility against an external checkout
 npm run check:reference -- <path-to>/sillytavern_ref
 ```
 
-The compatibility command requires Node's experimental VM-modules flag (already in
-the script) and an external SillyTavern checkout. It loads only parser modules with
-the small PNG test dependencies; it does not install or run SillyTavern.
-
-Optional full UI integration, using a deterministic local model fixture through real
-LiteLLM, with two browser windows, card import/export, prompt inspection and screenshots:
+Optional Playwright UI integration test (temporarily binds port `1420` without another Vite server running):
 
 ```powershell
 ./sidecar/.venv/Scripts/python.exe -m pip install playwright
@@ -164,44 +126,23 @@ LiteLLM, with two browser windows, card import/export, prompt inspection and scr
 ./sidecar/.venv/Scripts/python.exe tools/smoke_ui.py
 ```
 
-The UI smoke test owns port 1420 temporarily and must run without another Vite instance.
-Browser tests do not verify native cursor pass-through, tray behavior or desktop DPI.
-Native Rust hit-test tests cover alpha/bounds logic; platform interaction needs native QA.
+---
 
-## Build one installer with Python included
+## Building a Standalone Installer
 
-Build on the destination OS/CPU architecture:
+Build on the target OS/CPU architecture to bundle Python and all installed dependencies (`sidecar/dist/phoebe-sidecar/`) directly inside the native installer:
 
 ```powershell
 ./sidecar/.venv/Scripts/python.exe sidecar/tools/build_sidecar.py
 npm run build
 ```
 
-The builder emits `sidecar/dist/phoebe-sidecar/` with Python and installed provider
-dependencies. The Tauri bundle copies that directory to the app's `sidecar/` resources.
-Release Rust starts that executable directly; it never searches for system Python.
-An onedir runtime avoids repeated temporary extraction while still shipping within
-one installer. Installer output is under `apps/desktop/src-tauri/target/release/bundle/`.
-Signing/notarization and clean-machine testing remain release requirements.
+Installer artifacts are emitted under `apps/desktop/src-tauri/target/release/bundle/`. Multi-OS CI workflows and signing/notarization steps are documented in [docs/RELEASING.md](docs/RELEASING.md).
 
-To repeat UI integration against the frozen runtime on Windows:
+---
 
-```powershell
-$env:PHOEBE_SIDECAR_EXECUTABLE = (Resolve-Path sidecar/dist/phoebe-sidecar/phoebe-sidecar.exe).Path
-./sidecar/.venv/Scripts/python.exe tools/smoke_ui.py
-```
+## Status & Notes
 
-## Local data and resource behavior
-
-The desktop supervisor passes Tauri's per-user app data directory to Python. SQLite
-uses `phoebe.db` (WAL); sidecar logs go to `sidecar.log`. Settings, including provider
-credentials, are currently local database values; credentials are not OS-keychain
-encrypted yet. Standalone CLI data defaults are platform appropriate and can be
-overridden with `--data-dir`. Quitting closes the supervised process.
-
-Idle does not import LiteLLM, allocate voice/vector/3D engines, take screenshots or
-call a model. Native hit testing polls at 20 Hz only while the pet is visible; the
-layered rig animates at 12 FPS (20 during speech/actions), and idle motion can be
-disabled. Sprite stills redraw only on state changes. No quantified idle RAM/CPU guarantee
-has been established across platforms. Linux/Wayland cursor restrictions and macOS
-transparent-window private API behavior need platform-specific QA.
+- **Local Data:** SQLite (`phoebe.db` in WAL mode) and logs (`sidecar.log`) live inside Tauri's per-user app data directory (or `--data-dir` for standalone CLI runs).
+- **Pending Environment / Release Items:** OS keychain encryption for stored provider credentials (currently persisted in the local database and masked from broadcasts), installing optional `lancedb` + running live hardware tool/voice QA against your target keys, supplying `live2dcubismcore.min.js` separately per Live2D SDK licensing if using Live2D models, and platform code-signing certificates.
+- **No Continuous Idle Overhead:** Idle states avoid importing LiteLLM or allocating voice/vector/3D engines; native hit testing adapts polling (`50 ms` near cursor/motion, `250 ms` idle), and reduced-motion/blindfold modes further restrict activity.
