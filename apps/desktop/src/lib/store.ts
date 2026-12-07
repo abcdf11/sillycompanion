@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AgentEvent, Chat, LorebookDetail, Message, Prompt, ServerEvent, SidecarInfo, Snapshot } from '../protocol';
+import type { AgentEvent, Chat, DataBankHit, LorebookDetail, MemoryEpisode, Message, Prompt, ServerEvent, SidecarInfo, Snapshot } from '../protocol';
 
 type Connection = 'connecting' | 'connected' | 'disconnected';
 interface AppState {
@@ -11,6 +11,13 @@ interface AppState {
   taskEvents: { task_id: string; events: AgentEvent[] } | null;
   lastMcpResult: Record<string, unknown> | null;
   lastVisionShot: { task_id: string; width: number; height: number; bytes: number; mime: string; data_base64: string } | null;
+  memoryList: { backend: string; count: number; episodes: MemoryEpisode[] } | null;
+  memorySearch: { query: string; episodes: MemoryEpisode[] } | null;
+  workbenchModels: string[];
+  databankHits: DataBankHit[];
+  lastScriptResult: { output: string; pipe: string; steps: Array<{ command: string; result: string }> } | null;
+  lastImage: { filename: string; prompt: string; provider: string; bytes: number } | null;
+  translations: Record<string, { text: string; target_lang: string; provider: string }>;
   setConnection: (connection: Connection, info?: SidecarInfo) => void;
   setError: (error: string | null) => void;
   clearPrompt: () => void;
@@ -24,7 +31,8 @@ function replaceMessage(chat: Chat, message: Message): Chat {
 }
 export const useApp = create<AppState>((set) => ({
   connection: 'connecting', info: null, snapshot: null, error: null, prompt: null, emotion: 'NEUTRAL', action: { name: 'IDLE', sequence: 0 }, generating: [],
-  editingCard: null, activeLorebook: null, taskEvents: null, lastMcpResult: null, lastVisionShot: null,
+  editingCard: null, activeLorebook: null, taskEvents: null, lastMcpResult: null, lastVisionShot: null, memoryList: null, memorySearch: null,
+  workbenchModels: [], databankHits: [], lastScriptResult: null, lastImage: null, translations: {},
   setConnection: (connection, info) => set(s => ({ connection, info: info ?? s.info })),
   setError: error => set({ error }), clearPrompt: () => set({ prompt: null }),
   clearEditingCard: () => set({ editingCard: null }),
@@ -41,6 +49,16 @@ export const useApp = create<AppState>((set) => ({
     if (event.type === 'agent.task_events') return { taskEvents: event.payload };
     if (event.type === 'agent.mcp_result') return { lastMcpResult: event.payload };
     if (event.type === 'agent.vision_result') return { lastVisionShot: event.payload };
+    if (event.type === 'memory.list') return { memoryList: event.payload, snapshot: state.snapshot ? { ...state.snapshot, memory: { enabled: state.snapshot.settings.memory_enabled, backend: event.payload.backend, count: event.payload.count } } : state.snapshot };
+    if (event.type === 'memory.results') return { memorySearch: event.payload };
+    if (event.type === 'backend.models') return { workbenchModels: event.payload.models };
+    if (event.type === 'databank.results') return { databankHits: event.payload.hits };
+    if (event.type === 'script.result') return { lastScriptResult: event.payload };
+    if (event.type === 'image.generated') return { lastImage: event.payload };
+    if (event.type === 'translate.result') {
+      const mid = event.payload.message_id || '__manual__';
+      return { translations: { ...state.translations, [mid]: { text: event.payload.text, target_lang: event.payload.target_lang, provider: event.payload.provider } } };
+    }
     if (event.type === 'avatar.emotion') {
       if (event.payload.chat_id && event.payload.chat_id !== state.snapshot?.active_chat?.id) return {};
       return { emotion: event.payload.emotion };
@@ -56,6 +74,7 @@ export const useApp = create<AppState>((set) => ({
     if (event.type === 'lorebook.list') return { snapshot: { ...snapshot, lorebooks: event.payload.lorebooks } };
     if (event.type === 'avatar.packs') return { snapshot: { ...snapshot, avatar_packs: event.payload.packs } };
     if (event.type === 'agent.state') return { snapshot: { ...snapshot, agent: event.payload } };
+    if (event.type === 'workbench.state') return { snapshot: { ...snapshot, workbench: event.payload } };
     if (event.type === 'chat.opened') return { snapshot: { ...snapshot, active_character_id: event.payload.chat.character_id, active_chat: event.payload.chat }, prompt: null, emotion: event.payload.chat.messages.at(-1)?.emotion ?? 'NEUTRAL' };
     if (event.type === 'settings.changed') return { snapshot: { ...snapshot, settings: event.payload.settings } };
     if (event.type === 'character.saved') return { snapshot: { ...snapshot, characters: [...snapshot.characters.filter(c => c.id !== event.payload.character.id), event.payload.character].sort((a, b) => a.name.localeCompare(b.name)) } };

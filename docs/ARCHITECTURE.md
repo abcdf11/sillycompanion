@@ -97,8 +97,8 @@ studio/
 │   │   │   ├── AvatarRenderer.tsx    <- Format dispatcher + lazy code-split loader
 │   │   │   ├── LayeredRenderer.tsx   <- Canvas rig with breathing, blinking, eye-tracking, lipsync
 │   │   │   ├── SpriteRenderer.tsx    <- Sprite-sheet animator with bounded FPS & frame maps
-│   │   │   ├── Live2DRenderer.tsx    <- Lazy Live2D Cubism WebGL renderer
-│   │   │   ├── VrmRenderer.tsx       <- Lazy Three.js / WebGL2 3D VRM renderer
+│   │   │   ├── Live2DRenderer.tsx    <- Lazy Pixi + Live2D Cubism WebGL renderer (texture fallback)
+│   │   │   ├── VrmRenderer.tsx       <- Lazy Three.js + @pixiv/three-vrm 3D renderer (GLB fallback)
 │   │   │   └── types.ts              <- AvatarPack Zod schema & renderer interfaces
 │   │   └── studio/
 │   │       ├── StudioWindow.tsx      <- Dashboard shell, chat stream, provider presets, inspector
@@ -124,9 +124,13 @@ studio/
 │   │   ├── protocol.py               <- Pydantic v1 Envelope & payload validation models
 │   │   ├── store.py                  <- Thread-safe WAL SQLite DAO (10 tables)
 │   │   ├── cards.py                  <- SillyTavern V1/V2/V3 PNG & JSON parser/writer + extension preservation
-│   │   ├── lorebook.py               <- World Info scanner, secondary-key logics, recursion, token budget
+│   │   ├── lorebook.py               <- World Info scanner, inclusion groups, recursion, token budget
 │   │   ├── prompt.py                 <- Ordered prompt assembly, Author's Note depth, history pruning
+│   │   ├── presets.py                <- SillyTavern Chat Completion preset import/export
+│   │   ├── tokenizer.py              <- Model-aware tiktoken token counting (+ fallback)
 │   │   ├── macro_vars.py             <- Local/global macro variable engine ({{getvar}}, {{setvar}}, etc.)
+│   │   ├── memory/                   <- Episodic memory store (LanceDB + local semantic fallback)
+│   │   ├── voice/                    <- Modular TTS adapters (Edge, Kokoro, ElevenLabs, GPT-SoVITS) & visemes
 │   │   ├── tags.py                   <- Streaming [EMOTION:X] and [ACTION:Y] tag extractor
 │   │   ├── llm.py                    <- LiteLLM async streaming & model parameter mapping
 │   │   ├── avatars.py                <- AvatarPackStore manifest validation & static asset server
@@ -171,7 +175,7 @@ studio/
   - Enforces single instance via `tauri_plugin_single_instance` (re-opening/focusing `studio` on second launch).
   - System tray provides *Open / hide SillyCompanion*, *Show / hide Companion Pet*, *Bring Companion home* (`reset_pet`), and *Quit SillyCompanion* (`app.exit(0)` -> `sidecar::stop`). Closing the `studio` window hides it rather than quitting so the desktop pet stays active.
 - **Alpha-Masked Hit Testing (`clickthrough.rs`):**
-  - A background thread wakes every `50 ms` (only while `pet` is visible). It maps physical cursor coordinates against the window's inner origin and DPI `scale_factor` into logical CSS pixels, testing against up to `32` `HitRegion` boxes published by `PetWindow`.
+  - A background thread polls adaptively (`poll_interval`): every `50 ms` while the pet is walking, about to hop or perch-check, or the cursor is within `240` logical px of it (or moving fast enough to get there), otherwise every `250 ms`; also `250 ms` while `pet` is hidden. Each poll maps physical cursor coordinates against the window's inner origin and DPI `scale_factor` into logical CSS pixels, testing against up to `32` `HitRegion` boxes published by `PetWindow`.
   - If a `HitRegion` includes an `AlphaMask` (`cols, rows <= 128`), `contains(x, y)` returns `true` only when the sampled alpha byte exceeds `16`. Tauri dynamically toggles `set_ignore_cursor_events(false)` over opaque regions and `true` over transparent background, allowing native interaction recovery immediately after click-through.
   - Dragging temporarily disables click-through (`set_clickthrough_enabled(false)` -> `startDragging()` -> re-enabled).
 - **Roaming & Anonymous Titlebar Perching (`clickthrough.rs`, `perching.rs`):**
@@ -282,7 +286,9 @@ sequenceDiagram
 | Category | Event `type` | Payload Summary | Primary Broadcast / Reply |
 |---|---|---|---|
 | **Session** | `hello` | `{ client: "pet"\|"studio"\|"other", version }` | `hello.ok`, `state.snapshot` |
-| | `context.active_window` | `{ title }` | Updates `hub.active_window` & Heartbeat tracker |
+| | `context.active_window` | `{ title }` | Sent by the pet only while `share_active_window` is on and Blindfold is off. The sidecar ignores it otherwise, re-sanitizes the title (`privacy.py`: own windows dropped, sensitive titles -> `"a private window"`, 200 chars), then updates `hub.active_window` (`{{active_window}}`) and the Heartbeat `app_change` tracker. Turning Blindfold on or sharing off clears the stored title. |
+| **Presets & Memory** | `preset.import` / `preset.export` | `{ preset }` / `{ name? }` | `settings.changed` / `preset.exported` |
+| | `memory.list` / `search` / `delete` / `clear` / `reindex` | `{ character_id?, query?, memory_id?, limit? }` | `memory.list` / `memory.results` |
 | **Chat** | `chat.send` | `{ chat_id?, text }` (supports `/clear`, `/walk`, `/emote`, `/roll`, `/check-screen`, `/agent`, `/task`) | `chat.message`, `chat.token*`, `avatar.*`, `chat.done` (or `live`/`web`/`openclaw` task) |
 | | `chat.regenerate` | `{ chat_id, message_id? }` | New swipe streamed (`chat.token*`, `chat.done`) |
 | | `chat.swipe` | `{ chat_id, message_id, index }` | `chat.message`, optional `avatar.emotion` |
@@ -320,7 +326,9 @@ sequenceDiagram
 | `chat.tool` | `{ chat_id, message_id, step: { id, tool, arguments, status: running\|done\|denied\|error\|stopped, preview } }` — one model tool call, sent when it starts and when it finishes; messages carry the same list as optional `tool_steps` |
 | `character.saved` / `character.detail` / `character.exported` | Summary list item, editable full V2/V3 card object, or base64 PNG/JSON export |
 | `lorebook.list` / `lorebook.detail` | Lorebook summaries or full book payload |
-| `avatar.emotion` / `avatar.action` / `avatar.viseme` / `avatar.packs` | Live avatar cues (`emotion`, `action`, 80ms RMS `amplitude` 0..1) and avatar pack catalog |
+| `preset.exported` | `{ filename, data_base64 }` — exported SillyTavern Chat Completion preset JSON |
+| `memory.list` / `memory.results` | `{ backend, count, episodes }` / `{ query, episodes }` |
+| `avatar.emotion` / `avatar.action` / `avatar.viseme` / `avatar.packs` | Live avatar cues (`emotion`, `action`, timed `{ amplitude, viseme? }`) and avatar pack catalog |
 | `settings.changed` | `{ settings }` with secret keys masked to booleans |
 | `prompt.last` | `{ chat_id, messages, token_estimate, budget, lorebook, model?, request?, tools?, tool_note?, usage? }` (credentials stripped; `usage` only when the provider reports measured tokens) |
 | `companion.state` | `{ status, subtitle, live, web, voice, mic, speaking, screen, pc_audio, busy, approvals, logs }` |
@@ -345,9 +353,11 @@ All endpoints bind exclusively to `127.0.0.1` and asset endpoints require `?toke
 | `set_clickthrough_enabled` | `pet` -> Rust | `{ enabled: bool }` (disables click-through during window dragging) |
 | `configure_pet` | `pet` -> Rust | `{ roam, alwaysOnTop, perch?, reducedMotion? }` |
 | `reset_pet` | Frontend / Tray -> Rust | Repositions `pet` to bottom-right of primary monitor work area |
+| `set_active_window_sharing` | `pet` -> Rust | `{ enabled: bool }` (pet sends `share_active_window && !pet_blindfold`; while false the watcher reads nothing) |
 | `toggle_studio` | Frontend / Tray -> Rust | Shows/unminimizes/focuses or hides `studio` |
 | Event `sidecar://status` | Rust -> Windows | `{ state: "starting"\|"ready"\|"crashed", port, error }` (never contains the auth token) |
-| Event `pet://motion` | Rust -> `pet` | `{ x, y, look_x, look_y, walking, speaking?, perched, surface }` (50 ms/throttle updates) |
+| Event `pet://motion` | Rust -> `pet` | `{ x, y, look_x, look_y, walking, speaking?, perched, surface }` (emitted on change by the adaptive hit-test loop) |
+| Event `pet://active-window` | Rust -> `pet` | `{ title }` foreground title, polled at 1 Hz (Windows `GetForegroundWindow`; other OSes report nothing yet), own process ignored, reported after 2 stable polls, sensitive titles -> `"a private window"`; the pet forwards it as `context.active_window` |
 
 ---
 
@@ -478,8 +488,9 @@ erDiagram
    - WebSocket handshakes enforce constant-time token comparison and `ALLOWED_ORIGINS` (`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`, `http://127.0.0.1:1420`, `http://localhost:1420`).
    - `tauri.conf.json` enforces Content Security Policy restricting scripts to `'self'` and network targets to Tauri IPC (`ipc:`, `http://ipc.localhost`, `https://ipc.localhost`) and loopback (`127.0.0.1:*`).
 2. **Secret Redaction:**
-   - `SECRET_KEYS` (`api_key`, `gemini_api_key`, `openclaw_token`) and MCP server `env` maps are never sent back to the frontend in plaintext; `public_settings()` and `OpenClawAgent.view()` expose only boolean presence indicators.
-   - `RedactToken` (`__main__.py`), `CompanionRuntime.note()`, and `Hub.generate()` scrub tokens and API keys from logs and surfaced errors before display.
+   - `SECRET_KEYS` (`api_key`, `gemini_api_key`, `openclaw_token`, `elevenlabs_api_key`, `novelai_api_key`, `horde_api_key`, `image_api_key`, `translate_api_key`) and MCP server `env` maps are never sent back to the frontend in plaintext; `public_settings()` and `OpenClawAgent.view()` expose only boolean presence indicators.
+   - `RedactToken` (`__main__.py`), `CompanionRuntime.note()`, `workbench/extensions.py`, and `Hub.generate()` scrub tokens and API keys from logs and surfaced errors before display.
+   - Generated PNG images live under `<data_dir>/generated/` and are served only via authenticated `/generated/{filename}` with `safe_filename` traversal validation.
 3. **Untrusted Data vs. Privileged Execution:**
    - Character card definitions, lorebooks, chat transcripts, MCP outputs, and OpenClaw responses cannot grant tool permissions.
    - All privileged agent executions (`openclaw.do_task`, MCP tool calls with `require_approval`, legacy PC/code/screen actions) block on explicit UI user approval with immutable `call_id` and argument hash verification.
@@ -508,12 +519,14 @@ On Windows, running `npm --prefix studio run build -- --bundles nsis` compiles V
 
 ## 9. Implementation Status vs. Pending Roadmap
 
-- **Implemented (Milestones 1–4 + Live/OpenClaw Extensions):**
-  - Dual Tauri windows, tray integration, alpha-masked click-through, DPI-safe cursor tracking, roaming, anonymous titlebar perching, accessibility shortcuts, and reduced motion.
-  - Shared SQLite WAL persistence, streaming LLM responses via LiteLLM, tag extraction, V1/V2/V3 PNG & JSON card import/export/editing, branching chat history, JSONL import/export, World Info / Lorebooks with recursion/budgets, reorderable prompt blocks, macros, and Prompt Inspector.
-  - Modular avatar packs (`layered`, `sprite`, lazy `live2d`, lazy WebGL2 `vrm`), serialized Whisper STT + Edge TTS + visemes, Gemini Live selectable models/voices + tool hooks, stdio MCP client, hash-bound `PermissionBroker`, Heartbeat scheduler, opt-in scoped vision, and OpenClaw computer-use agent.
-- **Pending (Milestone 5 / Future):**
-  - **LanceDB episodic vector memory** (`memory/` semantic retrieval pipeline),
-  - **Modular external TTS adapters** (Kokoro, ElevenLabs, GPT-SoVITS alongside built-in Edge TTS / Gemini Live),
-  - **OS Keychain credential encryption** (moving `SECRET_KEYS` out of plaintext SQLite rows),
-  - **Code signing, notarization, and Linux/macOS release QA** (multi-platform click-through/private-API verification).
+- **Implemented (Milestones 1–5 Core + Workbench):**
+  - Opt-in active-window title sharing (`active_window.rs` -> pet -> `privacy.py`) feeding `app_change` triggers and `{{active_window}}`; proactive heartbeat chat via a hidden system cue.
+  - Dual Tauri windows, tray integration, alpha-masked click-through with adaptive polling, DPI-safe cursor tracking, roaming, anonymous titlebar perching, accessibility shortcuts, and reduced motion.
+  - Shared SQLite WAL persistence, streaming LLM responses via LiteLLM + direct Chat/Text completion drivers (`backends/`: `koboldcpp`, `llamacpp`, `ooba_text`, `novelai`, `horde`, 19-provider catalog, Instruct templates, 8 model-family presets, DRY/XTC/Mirostat samplers, model discovery), native MCP tool-calling loop, tag extraction, V1/V2/V3 PNG & JSON card import/export/editing, branching chat history, JSONL import/export, World Info / Lorebooks with inclusion groups/recursion/budgets, `tiktoken` counting, ST preset import/export, reorderable prompt blocks, macros, and Prompt Inspector.
+  - SillyTavern-style Workbench (`workbench/`, `WorkbenchPanel.tsx`, `lib/i18n.ts` across 8 languages): Regex scripts, pipe-chained STscript & Quick Replies, multi-character Group Chats, scoped File RAG Data Bank, Image Generation (`pollinations`, `a1111`, `comfyui`, `openai`), Translation (`llm`, `libretranslate`, `deepl`), and four backing SQLite tables (`regex_scripts`, `quick_replies`, `groups`, `databank_docs`).
+  - Modular avatars (`layered`, `sprite`, lazy Pixi `Live2D` with user-supplied Cubism Core + fallback, lazy Three.js + `@pixiv/three-vrm` 3D VRM + GLB fallback), serialized Whisper STT, modular TTS (`Edge`, `Kokoro`, `ElevenLabs`, `GPT-SoVITS`) with timed visemes, Gemini Live selectable models/voices + tool hooks, LanceDB/local-cosine episodic memory, stdio MCP client, hash-bound `PermissionBroker`, Heartbeat scheduler, opt-in scoped vision, and OpenClaw computer-use agent.
+  - Release packaging & CI (`build_sidecar.py`, `.github/workflows/release.yml`, `RELEASING.md`) with multi-OS Tauri bundles (`nsis`, `dmg`, `deb`, `appimage`) and Authenticode / Apple notarization hooks.
+- **Pending / Environment-Dependent:**
+  - **Live verification on target hardware/keys:** Live model tool-calling test (`tools/test_tool_calling_live.py`), local `npm install` + `lancedb` install + fresh NSIS rebuild on Windows.
+  - **Proprietary / Credentialed Assets:** User-supplied Live2D `live2dcubismcore.min.js` (per Live2D SDK license) and production Windows/Apple code-signing certificates.
+  - **OS Keychain credential encryption** (moving `SECRET_KEYS` out of plaintext SQLite rows).

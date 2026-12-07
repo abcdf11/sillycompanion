@@ -115,6 +115,52 @@ CREATE TABLE IF NOT EXISTS heartbeat_triggers (
     created_at    REAL NOT NULL,
     updated_at    REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS regex_scripts (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    find_regex     TEXT NOT NULL,
+    replace_string TEXT NOT NULL DEFAULT '',
+    placement_json TEXT NOT NULL DEFAULT '["ai_output"]',
+    min_depth      INTEGER NOT NULL DEFAULT 0,
+    max_depth      INTEGER NOT NULL DEFAULT 0,
+    trim_json      TEXT NOT NULL DEFAULT '[]',
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS quick_replies (
+    id         TEXT PRIMARY KEY,
+    label      TEXT NOT NULL,
+    command    TEXT NOT NULL,
+    icon       TEXT NOT NULL DEFAULT '',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS groups (
+    id                   TEXT PRIMARY KEY,
+    name                 TEXT NOT NULL,
+    member_ids_json      TEXT NOT NULL DEFAULT '[]',
+    muted_ids_json       TEXT NOT NULL DEFAULT '[]',
+    activation_strategy  TEXT NOT NULL DEFAULT 'natural',
+    allow_self_responses INTEGER NOT NULL DEFAULT 0,
+    chat_id              TEXT NOT NULL DEFAULT '',
+    created_at           REAL NOT NULL,
+    updated_at           REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS databank_docs (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    scope       TEXT NOT NULL DEFAULT 'global',
+    scope_id    TEXT NOT NULL DEFAULT '',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    content     TEXT NOT NULL,
+    chunks_json TEXT NOT NULL DEFAULT '[]',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
 """
 
 
@@ -152,6 +198,8 @@ class Message:
             "swipe_count": len(self.swipes),
             "emotion": self.meta.get("emotion"),
             "actions": self.meta.get("actions", []),
+            **({"speaker_id": self.meta["speaker_id"]} if self.meta.get("speaker_id") else {}),
+            **({"speaker_name": self.meta["speaker_name"]} if self.meta.get("speaker_name") else {}),
             "created_at": self.created_at,
             **({"tool_steps": self.meta["tool_steps"]} if self.meta.get("tool_steps") else {}),
         }
@@ -925,6 +973,210 @@ class Store:
     def delete_message(self, message_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM messages WHERE id=?", (message_id,))
+
+    # -- workbench: regex scripts, quick replies, groups, databank -----
+    def list_regex_scripts(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM regex_scripts ORDER BY sort_order ASC, created_at ASC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "enabled": bool(r["enabled"]),
+                "find_regex": r["find_regex"],
+                "replace_string": r["replace_string"],
+                "placement": json.loads(r["placement_json"] or '["ai_output"]'),
+                "min_depth": int(r["min_depth"]),
+                "max_depth": int(r["max_depth"]),
+                "trim_strings": json.loads(r["trim_json"] or "[]"),
+                "sort_order": int(r["sort_order"]),
+            }
+            for r in rows
+        ]
+
+    def save_regex_script(
+        self,
+        *,
+        name: str,
+        find_regex: str,
+        replace_string: str = "",
+        placement: list[str] | None = None,
+        enabled: bool = True,
+        min_depth: int = 0,
+        max_depth: int = 0,
+        trim_strings: list[str] | None = None,
+        script_id: str | None = None,
+    ) -> str:
+        now = time.time()
+        sid = script_id or new_id()
+        places = json.dumps(placement or ["ai_output"], ensure_ascii=False)
+        trims = json.dumps(trim_strings or [], ensure_ascii=False)
+        with self._lock:
+            cur = self._db.execute("SELECT id FROM regex_scripts WHERE id=?", (sid,)).fetchone()
+            if cur:
+                self._db.execute(
+                    "UPDATE regex_scripts SET name=?, enabled=?, find_regex=?, replace_string=?, placement_json=?, min_depth=?, max_depth=?, trim_json=?, updated_at=? WHERE id=?",
+                    (name[:120], int(enabled), find_regex[:500], replace_string, places, min_depth, max_depth, trims, now, sid),
+                )
+            else:
+                self._db.execute(
+                    "INSERT INTO regex_scripts(id, name, enabled, find_regex, replace_string, placement_json, min_depth, max_depth, trim_json, sort_order, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,0,?,?)",
+                    (sid, name[:120], int(enabled), find_regex[:500], replace_string, places, min_depth, max_depth, trims, now, now),
+                )
+        return sid
+
+    def delete_regex_script(self, script_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM regex_scripts WHERE id=?", (script_id,))
+
+    def list_quick_replies(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM quick_replies ORDER BY sort_order ASC, created_at ASC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "label": r["label"],
+                "command": r["command"],
+                "icon": r["icon"],
+                "enabled": bool(r["enabled"]),
+            }
+            for r in rows
+        ]
+
+    def save_quick_reply(
+        self,
+        *,
+        label: str,
+        command: str,
+        icon: str = "",
+        enabled: bool = True,
+        reply_id: str | None = None,
+    ) -> str:
+        now = time.time()
+        rid = reply_id or new_id()
+        with self._lock:
+            cur = self._db.execute("SELECT id FROM quick_replies WHERE id=?", (rid,)).fetchone()
+            if cur:
+                self._db.execute(
+                    "UPDATE quick_replies SET label=?, command=?, icon=?, enabled=?, updated_at=? WHERE id=?",
+                    (label[:80], command[:4000], icon[:16], int(enabled), now, rid),
+                )
+            else:
+                self._db.execute(
+                    "INSERT INTO quick_replies(id, label, command, icon, enabled, sort_order, created_at, updated_at) VALUES(?,?,?,?,?,0,?,?)",
+                    (rid, label[:80], command[:4000], icon[:16], int(enabled), now, now),
+                )
+        return rid
+
+    def delete_quick_reply(self, reply_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM quick_replies WHERE id=?", (reply_id,))
+
+    def list_groups(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM groups ORDER BY updated_at DESC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "member_ids": json.loads(r["member_ids_json"] or "[]"),
+                "muted_ids": json.loads(r["muted_ids_json"] or "[]"),
+                "activation_strategy": r["activation_strategy"],
+                "allow_self_responses": bool(r["allow_self_responses"]),
+                "chat_id": r["chat_id"],
+            }
+            for r in rows
+        ]
+
+    def get_group(self, group_id: str) -> dict[str, Any] | None:
+        return next((g for g in self.list_groups() if g["id"] == group_id), None)
+
+    def get_group_for_chat(self, chat_id: str) -> dict[str, Any] | None:
+        if not chat_id:
+            return None
+        return next((g for g in self.list_groups() if g.get("chat_id") == chat_id), None)
+
+    def save_group(
+        self,
+        *,
+        name: str,
+        member_ids: list[str],
+        muted_ids: list[str] | None = None,
+        activation_strategy: str = "natural",
+        allow_self_responses: bool = False,
+        chat_id: str = "",
+        group_id: str | None = None,
+    ) -> str:
+        now = time.time()
+        gid = group_id or new_id()
+        mems = json.dumps(list(member_ids), ensure_ascii=False)
+        mutes = json.dumps(list(muted_ids or []), ensure_ascii=False)
+        with self._lock:
+            cur = self._db.execute("SELECT id, chat_id FROM groups WHERE id=?", (gid,)).fetchone()
+            if cur:
+                final_chat = chat_id or cur["chat_id"] or ""
+                self._db.execute(
+                    "UPDATE groups SET name=?, member_ids_json=?, muted_ids_json=?, activation_strategy=?, allow_self_responses=?, chat_id=?, updated_at=? WHERE id=?",
+                    (name[:120], mems, mutes, activation_strategy, int(allow_self_responses), final_chat, now, gid),
+                )
+            else:
+                self._db.execute(
+                    "INSERT INTO groups(id, name, member_ids_json, muted_ids_json, activation_strategy, allow_self_responses, chat_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (gid, name[:120], mems, mutes, activation_strategy, int(allow_self_responses), chat_id, now, now),
+                )
+        return gid
+
+    def delete_group(self, group_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM groups WHERE id=?", (group_id,))
+
+    def list_databank_docs(self, include_chunks: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM databank_docs ORDER BY updated_at DESC").fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            chunks = json.loads(r["chunks_json"] or "[]")
+            item: dict[str, Any] = {
+                "id": r["id"],
+                "name": r["name"],
+                "scope": r["scope"],
+                "scope_id": r["scope_id"],
+                "enabled": bool(r["enabled"]),
+                "chunk_count": len(chunks),
+                "char_count": len(r["content"] or ""),
+                "created_at": r["created_at"],
+            }
+            if include_chunks:
+                item["chunks"] = chunks
+            out.append(item)
+        return out
+
+    def save_databank_doc(
+        self,
+        *,
+        name: str,
+        content: str,
+        chunks: list[dict[str, Any]],
+        scope: str = "global",
+        scope_id: str = "",
+        enabled: bool = True,
+    ) -> str:
+        now = time.time()
+        did = new_id()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO databank_docs(id, name, scope, scope_id, enabled, content, chunks_json, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (did, name[:160], scope, scope_id, int(enabled), content[:500_000], json.dumps(chunks, ensure_ascii=False), now, now),
+            )
+        return did
+
+    def toggle_databank_doc(self, doc_id: str, enabled: bool) -> None:
+        with self._lock:
+            self._db.execute("UPDATE databank_docs SET enabled=?, updated_at=? WHERE id=?", (int(enabled), time.time(), doc_id))
+
+    def delete_databank_doc(self, doc_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM databank_docs WHERE id=?", (doc_id,))
 
 
 __all__ = ["Store", "Message", "new_id"]

@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { sidecar } from '../lib/sidecar';
+import { useApp } from '../lib/store';
 import type { PromptBlock, Settings, SettingsPatch } from '../protocol';
 
 const DEFAULT_BLOCKS: PromptBlock[] = [
@@ -30,6 +32,7 @@ export type PromptManagerValues = Pick<
   | 'lorebook_recursive'
   | 'lorebook_case_sensitive'
   | 'lorebook_match_whole_words'
+  | 'lorebook_use_group_scoring'
 >;
 
 export function PromptManager({
@@ -42,9 +45,19 @@ export function PromptManager({
   const blocks = value.prompt_blocks?.length ? value.prompt_blocks : DEFAULT_BLOCKS;
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const presetInput = useRef<HTMLInputElement>(null);
 
   function setBlocks(next: PromptBlock[]) {
     onChange('prompt_blocks', next);
+  }
+
+  async function importPresetFile(file: File) {
+    try {
+      const parsed = JSON.parse(await file.text()) as Record<string, unknown>;
+      sidecar.send('preset.import', { preset: parsed });
+    } catch (error) {
+      useApp.getState().setError(`Invalid preset JSON: ${String(error)}`);
+    }
   }
 
   function move(from: number, to: number) {
@@ -114,6 +127,9 @@ export function PromptManager({
         <div className="toolbar">
           <button type="button" onClick={addCustom}>＋ Add custom block</button>
           <button type="button" onClick={() => setBlocks(DEFAULT_BLOCKS)}>Reset default order</button>
+          <button type="button" onClick={() => presetInput.current?.click()}>Import ST Preset (.json)</button>
+          <button type="button" onClick={() => sidecar.send('preset.export', { name: 'SillyCompanion Preset' })}>Export ST Preset (.json)</button>
+          <input ref={presetInput} type="file" accept=".json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void importPresetFile(file); event.currentTarget.value = ''; }}/>
         </div>
       </fieldset>
 
@@ -131,6 +147,7 @@ export function PromptManager({
           <label className="checkbox-label"><input type="checkbox" checked={value.lorebook_recursive} onChange={e => onChange('lorebook_recursive', e.target.checked)}/>Recursive lorebook scan</label>
           <label className="checkbox-label"><input type="checkbox" checked={value.lorebook_case_sensitive} onChange={e => onChange('lorebook_case_sensitive', e.target.checked)}/>Case sensitive by default</label>
           <label className="checkbox-label"><input type="checkbox" checked={value.lorebook_match_whole_words} onChange={e => onChange('lorebook_match_whole_words', e.target.checked)}/>Match whole words by default</label>
+          <label className="checkbox-label"><input type="checkbox" checked={value.lorebook_use_group_scoring} onChange={e => onChange('lorebook_use_group_scoring', e.target.checked)}/>Lorebook inclusion group scoring</label>
         </div>
       </fieldset>
     </>

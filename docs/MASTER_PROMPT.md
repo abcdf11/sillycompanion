@@ -74,11 +74,25 @@ Do not finish a workstream with any of these failing.
 
 ---
 
+## Progress log (keep this current)
+
+Every agent appends here when a workstream item lands: what changed, how it was verified,
+and what is left. Mark the item's heading below with its status too.
+
+| Item | Status | Summary | Verified by |
+|---|---|---|---|
+| 1a | Done | Opt-in `share_active_window` setting (default off, paused by Blindfold, Studio toggle under Companion -> Life on your desktop). Rust `active_window.rs` polls the foreground title at 1 Hz only while the pet enables it (`set_active_window_sharing`), ignores its own pid, needs 2 stable polls, filters sensitive titles; emits `pet://active-window`; `PetWindow.tsx` forwards `context.active_window`. Sidecar re-filters (`privacy.py`), ignores titles when off/blindfolded and clears the stored title when either changes. Windows only; macOS/Linux report nothing yet. Chose 1 Hz polling over `SetWinEventHook` (cheaper to keep correct; reads nothing while off). | `tests/test_workstream1.py` (filter, opt-in/blindfold gating, `app_change` firing, `{{active_window}}`), Rust `active_window::tests` |
+| 1b | Done | Heartbeat `chat` action calls `hub.launch(..., cue=...)`; the cue is a one-off system message (`proactiveCue`) appended to that prompt only, never stored; skipped while a reply is generating. | `test_heartbeat_chat_speaks_first_without_a_fake_user_message` |
+| 1c | Done | `clickthrough.rs::poll_interval`: 50 ms while walking / hop or perch check due / cursor within 240 logical px (or fast enough to arrive within one slow poll); 250 ms otherwise and while hidden. | Rust `clickthrough::tests::polling_is_fast_only_when_something_can_change`; smoke UI |
+| 1d | Open | Installer not rebuilt yet; `SillyCompanion_0.3.0_x64-setup.exe` predates 1a–1c. Order: quit any running SillyCompanion (a running `target\release\sillycompanion.exe` locks the build), run `sidecar/tools/build_sidecar.py` (the sidecar changed: `privacy.py`, `app.py`), then `npm run build`, then `sidecar/tools/check_frozen.py`. | — |
+
+Full suite after 1a–1c: 73 pytest, 8 cargo tests, `npm run build:web`, `npm run check:reference -- <path to sillytavern_ref>` (the script's default path is relative to `studio/`, so pass the reference path), `tools/smoke_ui.py` (screenshots restored).
+
 ## Workstreams (in order)
 
 ### 1. Make the existing agent features actually fire
 
-**1a. Active-window events (app-change triggers + `{{active_window}}`).**
+**1a. Active-window events (app-change triggers + `{{active_window}}`).** — ✅ Done (see Progress log)
 Today `app.py` handles `context.active_window` (sets `hub.active_window`, calls
 `agent.note_active_window`) but **nothing sends it**, so `app_change` heartbeat triggers never
 fire and `{{active_window}}` always reads "the desktop".
@@ -93,19 +107,19 @@ fire and `{{active_window}}` always reads "the desktop".
 - Done when: an `app_change` trigger with a matching pattern fires in a test, the macro
   resolves to the real title when enabled, and nothing is sent when disabled/blindfolded.
 
-**1b. Heartbeat "chat" action must not impersonate the user.**
+**1b. Heartbeat "chat" action must not impersonate the user.** — ✅ Done
 `agent/heartbeat.py::fire_trigger` inserts a `role: user` message `"[Heartbeat: …]"`.
 Instead pass the trigger prompt as a hidden system cue for that generation only (not stored
 as a user turn), so the companion speaks first. Done when the chat history contains only the
 assistant's proactive message and a test asserts no user message was created.
 
-**1c. Idle CPU of the click-through loop.**
+**1c. Idle CPU of the click-through loop.** — ✅ Done
 `clickthrough.rs::start` polls every 50 ms forever. Keep 50 ms while the cursor is near the
 pet window or the pet is moving/perching; back off to ~250 ms when the cursor is far away
 and nothing is animating. Done when behaviour is unchanged and a unit test covers the
 interval selection.
 
-**1d. Rebuild the installer** with `npm run build` after 1a–1c and confirm the frozen
+**1d. Rebuild the installer** — ⏳ Open. with `npm run build` after 1a–1c and confirm the frozen
 sidecar starts (`sidecar/tools/check_frozen.py`).
 
 ### 2. Validate tool calling on real models

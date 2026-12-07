@@ -70,12 +70,24 @@ Milestone 4 adds:
 - Scoped one-time permission & approval broker (`agent/permissions.py`) with immutable `call_id`, `task_id`, canonical `args_hash`, and expiry; deny/timeout executes nothing.
 - Built-in pure `asyncio` stdio JSON-RPC 2.0 MCP client & tool registry (`agent/mcp_client.py`) with redacted `env`, timeouts, and 16 KiB output caps.
 - Native agent tool calling (`agent/tools.py`): the chat model calls connected MCP tools through LiteLLM function calling in a bounded loop (6 tool turns); every call needs UI approval, results return as untrusted data, and each step is shown in the chat (`chat.tool`) and audited.
-- Asynchronous heartbeat scheduler (`agent/heartbeat.py`, OFF by default) with quiet hours, cooldowns, deduplication, and `interval`/`idle`/`app_change` triggers.
+- Asynchronous heartbeat scheduler (`agent/heartbeat.py`, OFF by default) with quiet hours, cooldowns, deduplication, and `interval`/`idle`/`app_change` triggers. Proactive `chat` triggers speak first through a hidden system cue (no fake user turn).
+- Opt-in active-window title sharing (`share_active_window`, OFF by default, paused by Blindfold): a 1 Hz Rust watcher (`active_window.rs`) sends only the foreground title, debounced, with password/banking/sign-in/private windows replaced by "a private window" (re-filtered in `privacy.py`); it drives `app_change` triggers and `{{active_window}}`.
 - Opt-in task-scoped screen vision (`agent/vision.py`) blocked by Blindfold and revoked immediately after capture, plus durable SQLite task/event audit logs and the **Agent & MCP** Studio tab (`AgentPanel.tsx`).
 - OpenClaw computer-use agent gateway (`agent/openclaw.py`) behind `PermissionBroker` approvals, `/agent` & `/task` chat commands, and Gemini Live `do_task`/`task_status` tool hooks.
 - Selectable Gemini Live model & voice presets (`CompanionPanel.tsx`), serialized click-to-toggle Whisper STT mic + VAD fallback, and `pagehide`/`pageshow` reload resilience across both windows. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete system architecture and wire contracts.
 
-Pending: LanceDB episodic vector memory, Kokoro/ElevenLabs/GPT-SoVITS TTS adapters, real Live2D (Cubism) and VRM (three-vrm) rendering (current renderers are previews), active-window events for app-change triggers, lorebook inclusion groups, signing and platform releases.
+Milestone 5 adds:
+- Real 3D VRM (`three` + `@pixiv/three-vrm`) & Live2D (`pixi.js` + `pixi-live2d-display`, using user-supplied `live2dcubismcore.min.js` when installed and safe fallbacks otherwise).
+- Long-term episodic memory (`memory/` with LanceDB + offline cosine fallback), prompt injection, and settings management/search/reindex UI.
+- Modular voice adapters (`voice/`: Edge TTS, Kokoro, ElevenLabs `/with-timestamps`, GPT-SoVITS) with timed mouth visemes (`sil`, `aa`, `ih`, `ou`, `ee`, `oh`) across layered 2D, Live2D, and VRM.
+- SillyTavern polish: `tiktoken` token counting (`tokenizer.py`), lorebook inclusion groups/scoring (`lorebook.py`), and Chat Completion preset JSON import/export (`presets.py`).
+- Live MCP tool-calling check script (`tools/test_tool_calling_live.py`), multi-OS GitHub Actions release workflow (`.github/workflows/release.yml`), and signing/notarization guide ([RELEASING.md](docs/RELEASING.md)).
+
+Workbench & Direct Completion Backends add:
+- Direct async text-completion drivers (`backends/text_completion.py`) alongside LiteLLM (`koboldcpp`, `llamacpp`, `ooba_text`, `novelai`, `horde`), 19-provider catalog (`backends/catalog.py`), 8 model-family presets, Instruct formatting (`backends/instruct.py`), DRY/XTC/Mirostat/typical-p/top-a/TFS samplers, and live model discovery (`backend.list_models`).
+- Modular Workbench subsystems (`workbench/`): Regex post-processing (`regex_engine.py`), pipe-chained STscript & Quick Replies (`stscript.py`), multi-character Group Chats (`groups.py`), scoped File RAG Data Bank (`databank.py`), built-in Image Generation & Translation extensions (`extensions.py`), authenticated `/generated/{filename}` asset serving, and 8-language Studio UI i18n (`lib/i18n.ts`).
+
+Pending environment/key tasks: OS keychain secret encryption, running live tool tests against your LM Studio/cloud keys, installing `npm` + `lancedb` locally & rebuilding the installer, and supplying signing certificates / Live2D Cubism Core.
 See the [source-backed parity map](docs/SILLYTAVERN_COMPATIBILITY.md).
 
 ## Scaffold and run Milestone 1

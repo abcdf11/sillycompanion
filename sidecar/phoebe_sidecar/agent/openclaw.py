@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -48,6 +49,79 @@ OPENCLAW_LIVE_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _extract_gateway_token(raw: dict[str, Any]) -> tuple[str, int | None]:
+    gw = raw.get("gateway") if isinstance(raw.get("gateway"), dict) else {}
+    auth = gw.get("auth") if isinstance(gw.get("auth"), dict) else {}
+    tok = str(auth.get("token") or gw.get("token") or raw.get("token") or "").strip()
+    port_val = gw.get("port")
+    port = int(port_val) if isinstance(port_val, int) and port_val > 0 else None
+    return tok, port
+
+
+def discover_openclaw_token(
+    settings: dict[str, Any],
+    data_dir: Path | None = None,
+    url: str = "",
+) -> str:
+    """Resolve the OpenClaw gateway bearer token from settings, env, token files, or local profiles."""
+    tok = str(settings.get("openclaw_token") or "").strip()
+    if tok:
+        return tok
+    for env_key in ("OPENCLAW_TOKEN", "OPENCLAW_GATEWAY_TOKEN"):
+        env_tok = os.environ.get(env_key, "").strip()
+        if env_tok:
+            return env_tok
+
+    token_files: list[Path] = []
+    legacy_root = os.environ.get("PHOEBE_LEGACY_ROOT", "").strip()
+    if legacy_root:
+        token_files.append(Path(legacy_root) / ".openclaw_token")
+    if data_dir is not None:
+        token_files.append(Path(data_dir) / ".openclaw_token")
+    for token_file in token_files:
+        try:
+            if token_file.is_file():
+                val = token_file.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+
+    target_url = (url or str(settings.get("openclaw_url") or DEFAULT_OPENCLAW_URL)).strip()
+    target_port = urllib.parse.urlparse(target_url).port or 18800
+
+    home = Path.home()
+    cfg_candidates: list[Path] = [
+        home / ".openclaw-phoebe" / "openclaw.json",
+        home / ".openclaw" / "openclaw.json",
+    ]
+    try:
+        for extra in sorted(home.glob(".openclaw-*/openclaw.json")):
+            if extra not in cfg_candidates:
+                cfg_candidates.append(extra)
+    except OSError:
+        pass
+
+    fallback_tok = ""
+    for cfg_path in cfg_candidates:
+        try:
+            if not cfg_path.is_file():
+                continue
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                continue
+            gw_tok, gw_port = _extract_gateway_token(raw)
+            if not gw_tok:
+                continue
+            if gw_port == target_port:
+                return gw_tok
+            if not fallback_tok:
+                fallback_tok = gw_tok
+        except (OSError, ValueError, TypeError):
+            pass
+    return fallback_tok
+
+
 class OpenClawAgent:
     """Bridges SillyCompanion to a local OpenClaw gateway with PermissionBroker approval."""
 
@@ -62,22 +136,11 @@ class OpenClawAgent:
         self._lock = asyncio.Lock()
 
     def _resolve_token(self) -> str:
-        s = self.hub.settings()
-        tok = str(s.get("openclaw_token") or "").strip()
-        if tok:
-            return tok
-        env_tok = os.environ.get("OPENCLAW_TOKEN", "").strip()
-        if env_tok:
-            return env_tok
-        legacy_root = os.environ.get("PHOEBE_LEGACY_ROOT", "").strip()
-        if legacy_root:
-            token_file = Path(legacy_root) / ".openclaw_token"
-            try:
-                if token_file.is_file():
-                    return token_file.read_text(encoding="utf-8").strip()
-            except OSError:
-                pass
-        return ""
+        return discover_openclaw_token(
+            self.hub.settings(),
+            data_dir=self.hub.store.path.parent,
+            url=str(self.hub.settings().get("openclaw_url") or DEFAULT_OPENCLAW_URL),
+        )
 
     def _config(self) -> tuple[bool, str, str, str, bool]:
         s = self.hub.settings()
@@ -122,6 +185,18 @@ class OpenClawAgent:
             "last_result": self._last_result,
         }
 
+    def _http_error_message(self, exc: urllib.error.HTTPError, token: str) -> str:
+        if exc.code == 401:
+            return (
+                "OpenClaw HTTP 401 Unauthorized — paste your OpenClaw gateway token into "
+                "Agent & MCP → OpenClaw → Gateway token (from .openclaw_token or ~/.openclaw-phoebe/openclaw.json)."
+            )
+        try:
+            detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
+        except Exception:
+            detail = str(exc)
+        return self._redact(f"OpenClaw HTTP error: {detail or exc}", token)
+
     async def check_health(self) -> dict[str, Any]:
         _, url, _, token, _ = self._config()
 
@@ -132,6 +207,8 @@ class OpenClawAgent:
                     if resp.status == 200:
                         return True, None
                     return False, f"Gateway returned HTTP {resp.status}"
+            except urllib.error.HTTPError as exc:
+                return False, self._http_error_message(exc, token)[:300]
             except Exception as exc:
                 return False, self._redact(str(exc), token)[:300]
 
@@ -221,11 +298,7 @@ class OpenClawAgent:
                         return False, "OpenClaw finished without returning text."
                     return True, text
                 except urllib.error.HTTPError as exc:
-                    try:
-                        detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
-                    except Exception:
-                        detail = str(exc)
-                    return False, self._redact(f"OpenClaw HTTP error: {detail or exc}", token)
+                    return False, self._http_error_message(exc, token)
                 except Exception as exc:
                     return False, self._redact(f"OpenClaw request failed: {exc}", token)
 
@@ -292,8 +365,14 @@ class OpenClawAgent:
         if loop is None:
             return {"ok": False, "error": "Sidecar event loop unavailable."}
         chat_id = self.hub.companion.live_chat
+        ctx_parts: list[str] = []
+        if self.hub.active_window:
+            ctx_parts.append(f"Active window: {self.hub.active_window}")
+        if self.hub.companion.subtitle:
+            ctx_parts.append(f"Live context: {self.hub.companion.subtitle[:400]}")
+        ctx_note = "\n".join(ctx_parts)
         loop.call_soon_threadsafe(
-            lambda: self.hub.agent.launch_openclaw_task(goal, chat_id=chat_id, notify_live=True)
+            lambda: self.hub.agent.launch_openclaw_task(goal, context=ctx_note, chat_id=chat_id, notify_live=True)
         )
         note = "waiting for UI approval" if require_approval else "running now"
         return {

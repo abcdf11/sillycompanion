@@ -17,6 +17,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
+from .backends import stream_text_completion
+
 logger = logging.getLogger("phoebe.sidecar.llm")
 
 _EXTRA_BODY_SAMPLERS = ("min_p", "top_k", "repetition_penalty", "typical_p", "top_a")
@@ -27,6 +29,11 @@ class LlmSettings:
     model: str = "lm_studio/google/gemma-4-e4b"
     api_base: str = "http://127.0.0.1:1234/v1"
     api_key: str = ""
+    api_mode: str = "chat"  # "chat" | "text"
+    backend: str = "litellm"  # "litellm" | "koboldcpp" | "llamacpp" | "ooba_text" | "novelai" | "horde"
+    instruct_template: str = "chatml"
+    novelai_api_key: str = ""
+    horde_api_key: str = ""
     temperature: float = 0.9
     top_p: float = 1.0
     max_tokens: int = 400
@@ -35,6 +42,20 @@ class LlmSettings:
     min_p: float = 0.0
     top_k: int = 0
     repetition_penalty: float = 1.0
+    typical_p: float = 1.0
+    top_a: float = 0.0
+    tfs: float = 1.0
+    smoothing_factor: float = 0.0
+    mirostat_mode: int = 0
+    mirostat_tau: float = 5.0
+    mirostat_eta: float = 0.1
+    dry_multiplier: float = 0.0
+    dry_base: float = 1.75
+    dry_allowed_length: int = 2
+    xtc_threshold: float = 0.1
+    xtc_probability: float = 0.0
+    banned_tokens: str = ""
+    stop_strings: str = ""
     stop: tuple[str, ...] = ()
 
     @classmethod
@@ -45,12 +66,18 @@ class LlmSettings:
         return cls(**fields)
 
 
+def _uses_direct_text(cfg: LlmSettings) -> bool:
+    return cfg.api_mode == "text" or cfg.backend != "litellm"
+
+
 def supports_tools(cfg: LlmSettings) -> bool:
     """Whether LiteLLM will actually forward ``tools`` for this route.
 
     LiteLLM silently drops unsupported params (``drop_params``), e.g. ``tools`` on the
     plain ``ollama/`` route (``ollama_chat/`` supports them), so check before relying on it.
     """
+    if _uses_direct_text(cfg):
+        return False
     provider, _, model = cfg.model.partition("/")
     if not model:
         return False
@@ -107,7 +134,22 @@ def _kwargs(cfg: LlmSettings, messages: list[dict[str, Any]], tools: list[dict[s
 def request_preview(
     cfg: LlmSettings, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """Exact input to LiteLLM, with transport credentials omitted."""
+    """Exact input to LiteLLM or direct text backend, with transport credentials omitted."""
+    if _uses_direct_text(cfg):
+        return {
+            "backend": cfg.backend,
+            "api_mode": cfg.api_mode,
+            "instruct_template": cfg.instruct_template,
+            "model": cfg.model,
+            "api_base": cfg.api_base,
+            "temperature": cfg.temperature,
+            "top_p": cfg.top_p,
+            "min_p": cfg.min_p,
+            "max_tokens": cfg.max_tokens,
+            "dry_multiplier": cfg.dry_multiplier,
+            "xtc_probability": cfg.xtc_probability,
+            "messages": messages,
+        }
     return {key: value for key, value in _kwargs(cfg, messages, tools).items() if key != "api_key"}
 
 
@@ -115,6 +157,11 @@ async def stream_chat(
     cfg: LlmSettings, messages: list[dict[str, str]], cancel: asyncio.Event | None = None
 ) -> AsyncIterator[str]:
     """Yield text deltas. Raises on provider errors (with a readable message)."""
+    if _uses_direct_text(cfg):
+        async for delta in stream_text_completion(cfg, messages, cancel):
+            if delta:
+                yield delta
+        return
     async for chunk in _stream_chunks(cfg, messages, cancel):
         try:
             delta = chunk.choices[0].delta.content
@@ -137,6 +184,11 @@ async def stream_chat_events(
     raw JSON string the model produced) and finally ``{"type": "usage", ...}`` when the
     provider reports measured token usage.
     """
+    if _uses_direct_text(cfg):
+        async for delta in stream_text_completion(cfg, messages, cancel):
+            if delta:
+                yield {"type": "text", "delta": delta}
+        return
     calls: dict[int, dict[str, str]] = {}
     usage: dict[str, Any] | None = None
     async for chunk in _stream_chunks(cfg, messages, cancel, tools):

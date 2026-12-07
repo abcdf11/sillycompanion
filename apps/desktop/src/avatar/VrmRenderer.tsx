@@ -12,7 +12,20 @@ interface GltfChunkMesh {
   indices: Uint16Array | Uint32Array | null;
 }
 
-/** Parse binary GLB/VRM header + JSON + BIN chunks into renderable triangle meshes. */
+const VRM_EXPRESSION_MAP: Record<string, string> = {
+  HAPPY: 'happy',
+  SHY: 'relaxed',
+  SMUG: 'relaxed',
+  ANGRY: 'angry',
+  SAD: 'sad',
+  SURPRISED: 'surprised',
+  CHAOTIC: 'surprised',
+  DEADPAN: 'neutral',
+  THINKING: 'neutral',
+  NEUTRAL: 'neutral',
+};
+
+/** Parse binary GLB/VRM header + JSON + BIN chunks as a zero-dependency WebGL2 fallback. */
 function parseGlbMeshes(buffer: ArrayBuffer): GltfChunkMesh[] {
   const view = new DataView(buffer);
   if (buffer.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) {
@@ -119,10 +132,12 @@ void main() {
   outColor = vec4(col, 1.0);
 }`;
 
-/** Lazy-loaded WebGL2 3D VRM/GLB renderer with zero external 3D library dependency. */
+/** Lazy-loaded real Three.js + @pixiv/three-vrm renderer with WebGL2 silhouette fallback. */
 export default function VrmRenderer({
   definition,
   emotion,
+  action,
+  actionSequence = 0,
   idleMotion = true,
   reducedMotion = false,
   speaking = false,
@@ -130,11 +145,23 @@ export default function VrmRenderer({
   onMask,
 }: AvatarRendererProps & { definition: Extract<AvatarDefinition, { kind: 'vrm' }> }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const emotionRef = useRef(emotion);
+  const actionRef = useRef({ action, seq: actionSequence, startedAt: performance.now() });
+
+  useEffect(() => {
+    emotionRef.current = emotion;
+  }, [emotion]);
+
+  useEffect(() => {
+    actionRef.current = { action, seq: actionSequence, startedAt: performance.now() };
+  }, [action, actionSequence]);
 
   useEffect(() => {
     const canvas = ref.current!;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let rafId: number | undefined;
+    let rendererDispose: (() => void) | undefined;
     const maskCanvas = document.createElement('canvas');
     maskCanvas.width = maskCanvas.height = 64;
     const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true })!;
@@ -145,7 +172,152 @@ export default function VrmRenderer({
       if (ctx2d) drawAvatarFallback(ctx2d, label, maskCanvas, maskCtx, onMask);
     }
 
-    async function run() {
+    async function runThreeVrm(): Promise<boolean> {
+      const [THREE, { GLTFLoader }, threeVrm] = await Promise.all([
+        import('three'),
+        import('three/examples/jsm/loaders/GLTFLoader.js'),
+        import('@pixiv/three-vrm'),
+      ]);
+      if (disposed) return true;
+
+      const renderer = new THREE.WebGLRenderer({
+        canvas,
+        alpha: true,
+        antialias: true,
+        preserveDrawingBuffer: true,
+      });
+      renderer.setSize(480, 480, false);
+      renderer.setPixelRatio(1);
+      renderer.setClearColor(0x000000, 0);
+      rendererDispose = () => renderer.dispose();
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
+      camera.position.set(0, definition.cameraY ?? 1.25, definition.cameraDistance ?? 1.65);
+
+      const hemi = new THREE.HemisphereLight(0xf6f3ff, 0x3b3556, 1.15);
+      const dir = new THREE.DirectionalLight(0xffffff, 1.35);
+      dir.position.set(1.2, 2.1, 2.4);
+      scene.add(hemi, dir);
+
+      const loader = new GLTFLoader();
+      loader.register(parser => new threeVrm.VRMLoaderPlugin(parser));
+      const gltf = await loader.loadAsync(definition.modelUrl);
+      if (disposed) return true;
+
+      const vrm = gltf.userData.vrm as {
+        scene: InstanceType<typeof THREE.Group>;
+        expressionManager?: { setValue: (name: string, val: number) => void; resetValues?: () => void };
+        lookAt?: { target?: InstanceType<typeof THREE.Object3D> };
+        humanoid?: { getNormalizedBoneNode: (name: string) => InstanceType<typeof THREE.Object3D> | null };
+        update: (dt: number) => void;
+      } | undefined;
+
+      if (!vrm) {
+        return false;
+      }
+
+      threeVrm.VRMUtils?.removeUnnecessaryVertices?.(gltf.scene);
+      threeVrm.VRMUtils?.removeUnnecessaryJoints?.(gltf.scene);
+      vrm.scene.rotation.y = Math.PI;
+      const scale = definition.scale ?? 1;
+      vrm.scene.scale.setScalar(scale);
+      vrm.scene.position.y = (definition.offsetY ?? 0) * 0.005;
+      scene.add(vrm.scene);
+
+      const lookTarget = new THREE.Object3D();
+      lookTarget.position.set(0, definition.cameraY ?? 1.25, 2.0);
+      scene.add(lookTarget);
+      if (vrm.lookAt) vrm.lookAt.target = lookTarget;
+
+      let previous = performance.now();
+      let nextBlink = 2.5 + Math.random() * 2.5;
+      let blinkEnd = 0;
+      let tick = 0;
+      const start = previous;
+
+      function tickVrm() {
+        if (disposed || !vrm) return;
+        const now = performance.now();
+        const dt = Math.min(0.05, (now - previous) / 1000);
+        const t = (now - start) / 1000;
+        previous = now;
+
+        const input = motion?.current ?? { x: 0, y: 0, walking: false, amplitude: 0 };
+        const amp = speaking ? input.amplitude : 0;
+        const viseme = speaking ? input.viseme ?? (amp > 0.35 ? 'aa' : amp > 0.08 ? 'ih' : 'sil') : 'sil';
+
+        lookTarget.position.set(input.x * 1.1, (definition.cameraY ?? 1.25) - input.y * 0.55, 2.0);
+        if (animateIdle) {
+          vrm.scene.position.y = (definition.offsetY ?? 0) * 0.005 + Math.sin(t * 2.0) * 0.012;
+          const actAge = (now - actionRef.current.startedAt) / 1000;
+          if (!reducedMotion && actAge < 0.7) {
+            const p = (actAge / 0.7) * Math.PI;
+            if (actionRef.current.action === 'JUMP') vrm.scene.position.y += Math.sin(p) * 0.14;
+            if (actionRef.current.action === 'NOD') vrm.scene.rotation.x = Math.sin(p * 2) * 0.08;
+            if (actionRef.current.action === 'WAVE') vrm.scene.rotation.z = Math.sin(p * 2) * 0.06;
+          } else {
+            vrm.scene.rotation.x = 0;
+            vrm.scene.rotation.z = 0;
+          }
+        }
+
+        if (vrm.expressionManager) {
+          for (const key of ['happy', 'angry', 'sad', 'relaxed', 'surprised', 'aa', 'ih', 'ou', 'ee', 'oh', 'blink']) {
+            try {
+              vrm.expressionManager.setValue(key, 0);
+            } catch {
+              /* expression not present on model */
+            }
+          }
+          const customExpr = definition.expressions?.[emotionRef.current];
+          const exprName = customExpr || VRM_EXPRESSION_MAP[emotionRef.current] || 'neutral';
+          if (exprName && exprName !== 'neutral') {
+            try {
+              vrm.expressionManager.setValue(exprName, 0.85);
+            } catch {
+              /* ignore missing preset */
+            }
+          }
+          if (t >= nextBlink) {
+            blinkEnd = t + 0.16;
+            nextBlink = t + 2.8 + Math.random() * 2.4;
+          }
+          if (animateIdle && t < blinkEnd) {
+            try {
+              vrm.expressionManager.setValue('blink', 1);
+            } catch {
+              /* ignore */
+            }
+          }
+          if (viseme !== 'sil' && amp > 0.04) {
+            try {
+              vrm.expressionManager.setValue(viseme, Math.min(1, Math.max(0.25, amp * 1.15)));
+            } catch {
+              try {
+                vrm.expressionManager.setValue('aa', Math.min(1, amp));
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }
+
+        vrm.update(dt);
+        renderer.render(scene, camera);
+        if (tick++ % 4 === 0) {
+          publishCanvasMask(canvas, maskCanvas, maskCtx, onMask);
+        }
+        if (animateIdle || speaking) {
+          rafId = requestAnimationFrame(tickVrm);
+        }
+      }
+
+      tickVrm();
+      return true;
+    }
+
+    async function runGlbFallback() {
       const resp = await fetch(definition.modelUrl);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const buf = await resp.arrayBuffer();
@@ -172,7 +344,6 @@ export default function VrmRenderer({
       gl.linkProgram(prog);
       gl.useProgram(prog);
 
-      // Compute normalized bounds across all meshes
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
       for (const m of meshes) {
@@ -245,7 +416,7 @@ export default function VrmRenderer({
         const yaw = input.x * 0.45 + (animateIdle ? Math.sin(t * 0.9) * 0.08 : 0);
         const pitch = -input.y * 0.25;
         const bob = (animateIdle ? Math.sin(t * 2.2) * 0.03 : 0) + amp * 0.04;
-        const tint = emotionTint[emotion] ?? [0.85, 0.78, 0.96];
+        const tint = emotionTint[emotionRef.current] ?? [0.85, 0.78, 0.96];
 
         gl.viewport(0, 0, 480, 480);
         gl.enable(gl.DEPTH_TEST);
@@ -265,14 +436,20 @@ export default function VrmRenderer({
           else gl.drawArrays(gl.TRIANGLES, 0, gm.count);
         }
 
-        if (tick++ % 3 === 0) {
-          publishCanvasMask(canvas, maskCanvas, maskCtx, onMask);
-        }
-        if (animateIdle || speaking) {
-          timer = setTimeout(frame, speaking ? 50 : 83);
-        }
+        if (tick++ % 3 === 0) publishCanvasMask(canvas, maskCanvas, maskCtx, onMask);
+        if (animateIdle || speaking) timer = setTimeout(frame, speaking ? 50 : 83);
       }
       frame();
+    }
+
+    async function run() {
+      try {
+        const rendered = await runThreeVrm();
+        if (rendered || disposed) return;
+      } catch {
+        /* Fall back cleanly to built-in WebGL2 GLB loader if three/three-vrm isn't installed */
+      }
+      await runGlbFallback();
     }
 
     void run().catch(() => {
@@ -281,8 +458,10 @@ export default function VrmRenderer({
     return () => {
       disposed = true;
       if (timer) clearTimeout(timer);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      rendererDispose?.();
     };
-  }, [definition, emotion, idleMotion, reducedMotion, speaking, motion, onMask]);
+  }, [definition, idleMotion, reducedMotion, speaking, motion, onMask]);
 
   return <canvas ref={ref} width={480} height={480} className="avatar-canvas" aria-label={`3D VRM avatar, feeling ${emotion.toLowerCase()}`} role="img"/>;
 }

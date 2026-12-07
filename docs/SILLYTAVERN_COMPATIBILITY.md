@@ -54,13 +54,13 @@ relative/absolute injection near the top), `public/scripts/openai.js`
 
 | Behavior | Phoebe now | Remaining work |
 |---|---|---|
-| Ordered main/world-before/persona/character/personality/scenario/world-after/examples/history/post-history slots | Implemented in `prompt.py` with drag-and-drop reordering & custom blocks in `PromptManager.tsx` | Preset export/import profiles |
+| Ordered main/world-before/persona/character/personality/scenario/world-after/examples/history/post-history slots | Implemented in `prompt.py` with drag-and-drop reordering, custom blocks (`PromptManager.tsx`), and ST Chat Completion preset JSON import/export (`presets.py`) | Multiple preset slots saved side-by-side in SQLite |
 | Card main/post-history override and `{{original}}` | Implemented | Preset migration, override UI attribution |
 | `<START>` example dialogues, start-chat/example separators | Implemented | Exact group-chat/name behavior and transcript modes |
 | Character note & Author's Note inserted at configured depth/role | Implemented (`depthPrompt` + `authorsNote` in `prompt.py`) | Extension placement |
 | Default persona order | Included | Reference has multiple order profiles: group/solo/persona settings must be explicit |
-| History limit | Message-count cap + deterministic `context_limit` token-budget pruning (`assemble_prompt`) | Real tokenizer (tiktoken/sentencepiece) accounting |
-| Inspector | Actual arguments passed to LiteLLM, block attribution, estimated tokens, budget report, lorebook activation/rejection trace | Provider-transformed raw network body and measured usage/tokenizer accounting |
+| History limit | Message-count cap + deterministic `context_limit` token-budget pruning (`assemble_prompt`) using `tiktoken` (`tokenizer.py`, `cl100k_base`/`o200k_base` with fallback) | Provider-specific non-OpenAI tokenizers (e.g. SentencePiece / Anthropic) |
+| Inspector | Actual arguments passed to LiteLLM, block attribution, `tiktoken` prompt tokens, budget report, lorebook activation/rejection trace, recalled episodic memory trace, and measured `usage` when reported | Provider-transformed raw network body |
 
 The inspector deliberately labels estimates. `~4 chars/token` is not an exact tokenizer
 and cannot enforce a model's context window. The default main prompt in Phoebe uses
@@ -100,9 +100,9 @@ evaluation. Supported behaviors: disabled/constant entries, per-entry scan depth
 case/whole-word/bounded-regex matching, all four secondary-key logics, ordering,
 probability, cycle-safe recursion (`preventRecursion`, `excludeRecursion`,
 `delayUntilRecursion`), sticky/cooldown/delay persisted in `chat_meta`, exact `>=`
-budget boundary + `ignoreBudget`, and multi-position injection (`before_char`,
+budget boundary + `ignoreBudget`, inclusion groups (`group`, `groupOverride`, `groupWeight`, `useGroupScoring`), and multi-position injection (`before_char`,
 `after_char`, `an_top`, `an_bottom`, `at_depth`, `em_top`, `em_bottom`, `outlet`).
-Inclusion-group weight scoring and vectorized World Info remain future work.
+Vectorized World Info remains future work.
 
 M2 acceptance fixtures must cover: disabled/constant entries; recent versus out-of-depth
 keywords; all four secondary-key logics; regex errors/timeouts; conflicting priorities;
@@ -166,7 +166,7 @@ HTML are not evaluated: card/message text is rendered as React text nodes.
 | MCP | Implemented in M4 (`agent/mcp_client.py`, `AgentPanel.tsx`); model-driven calls via native function calling (`agent/tools.py`) | Pure stdio JSON-RPC 2.0, redacted env, timeouts, 16k output cap; every model call is approval-gated; untrusted tool output cannot grant permissions |
 | Approval broker | Implemented in M4 (`agent/permissions.py`, `AgentApprovalToast`) | Immutable `call_id`, `args_hash`, `task_id`, expiry, one-time grant; deny/timeout executes nothing |
 | Task log | Implemented in M4 (`agent_tasks` / `agent_events` in `store.py`) | Distinguishes `proposal`, `approval_requested`, `approval_decided`, `tool_executed`, `tool_denied` |
-| Heartbeat | Implemented in M4 (`agent/heartbeat.py`) | OFF by default; quiet hours, cooldowns, deduplication, blindfold suppression; no focus stealing |
+| Heartbeat | Implemented in M4 (`agent/heartbeat.py`) | OFF by default; quiet hours, cooldowns, deduplication, blindfold suppression; no focus stealing. `app_change` triggers fire from opt-in active-window titles; `chat` triggers speak first via a hidden system cue |
 | Vision | Implemented in M4 (`agent/vision.py`) | Opt-in task-scoped JPEG capture only; blocked by Blindfold; revoked immediately after capture |
 | Episodic memory | SQLite canonical records, lazy LanceDB index and deletion provenance | Deleting a memory also removes retrieval vectors |
 | Voice | Separate STT/TTS adapters, bounded audio queues and viseme timestamps | Text chat works when voice deps/models are absent |

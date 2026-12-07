@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { t } from '../lib/i18n';
 import { sidecar } from '../lib/sidecar';
 import { useApp } from '../lib/store';
 import type { Message, Settings, SettingsPatch, ToolStep } from '../protocol';
@@ -8,36 +9,58 @@ import { CharacterEditor } from './CharacterEditor';
 import { ApprovalPanel, CompanionPanel } from './CompanionPanel';
 import { LorebooksPanel } from './LorebooksPanel';
 import { PromptManager } from './PromptManager';
+import { WorkbenchPanel } from './WorkbenchPanel';
 
-type Tab = 'chat' | 'agent' | 'avatars' | 'lorebooks' | 'characters' | 'settings' | 'companion';
+type Tab = 'chat' | 'companion' | 'agent' | 'workbench' | 'avatars' | 'lorebooks' | 'characters' | 'settings';
 export function StudioWindow() {
   const state = useApp();
   const [tab, setTab] = useState<Tab>('chat');
   const [inspecting, setInspecting] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const snapshot = state.snapshot;
+  const lang = snapshot?.settings.ui_language || 'en';
   const character = snapshot?.characters.find(c => c.id === snapshot.active_character_id);
   const ready = state.connection === 'connected' && !!snapshot;
+  const navItems: ReadonlyArray<readonly [Tab, string, string]> = [
+    ['chat', '◌', t(lang, 'nav.chat')],
+    ['companion', '✦', t(lang, 'nav.companion')],
+    ['agent', '⚡', t(lang, 'nav.agent')],
+    ['workbench', '⚒', t(lang, 'nav.workbench')],
+    ['avatars', '☺', t(lang, 'nav.avatars')],
+    ['characters', '◇', t(lang, 'nav.characters')],
+    ['lorebooks', '◈', t(lang, 'nav.lorebooks')],
+    ['settings', '⚙', t(lang, 'nav.settings')],
+  ];
+  const headerTitle =
+    tab === 'chat' ? t(lang, 'nav.chat') :
+    tab === 'companion' ? t(lang, 'nav.companion') :
+    tab === 'agent' ? t(lang, 'nav.agent') :
+    tab === 'workbench' ? t(lang, 'nav.workbench') :
+    tab === 'avatars' ? t(lang, 'nav.avatars') :
+    tab === 'characters' ? t(lang, 'nav.characters') :
+    tab === 'lorebooks' ? t(lang, 'nav.lorebooks') :
+    t(lang, 'nav.settings');
   return <div className="studio-shell">
     <aside className="sidebar">
       <div className="wordmark"><span className="brand-mark">✦</span> sillycompanion</div>
-      <div className="workspace-label">YOUR COMPANION SPACE</div>
-      <nav aria-label="Studio sections">{([['chat', '◌', 'Conversation'], ['companion', '✦', 'Desktop companion'], ['agent', '⚡', 'Agent & MCP'], ['avatars', '☺', 'Avatars'], ['characters', '◇', 'Characters'], ['lorebooks', '◈', 'Lorebooks'], ['settings', '⚙', 'Model & prompts']] as const).map(([key, icon, label]) => <button key={key} aria-label={label} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}><span aria-hidden="true">{icon}</span>{label}</button>)}</nav>
+      <div className="workspace-label">{t(lang, 'workspace.label')}</div>
+      <nav aria-label="Studio sections">{navItems.map(([key, icon, label]) => <button key={key} aria-label={label} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}><span aria-hidden="true">{icon}</span>{label}</button>)}</nav>
       <div className="sidebar-note"><span>Made for your desktop.</span><p>Private conversations.<br/>A little personality.</p></div>
       <div className="connection"><span className={`status-dot ${ready ? 'online' : ''}`}/><span>{ready ? 'Local sidecar connected' : state.connection === 'connecting' ? 'Starting sidecar…' : 'Sidecar disconnected'}</span>{!ready && <button type="button" onClick={() => sidecar.reconnect()} style={{ marginLeft: 'auto', padding: '4px 8px', fontSize: '10px' }}>Reconnect</button>}</div>
     </aside>
     <main className="studio-main">
-      <header className="studio-header"><div><span className="eyebrow">{tab === 'chat' ? 'A LITTLE COMPANY' : 'MAKE YOURSELF AT HOME'}</span><h1>{tab === 'chat' ? 'Conversation' : tab === 'agent' ? 'Agent & MCP' : tab === 'avatars' ? 'Avatars' : tab === 'characters' ? 'Your characters' : tab === 'lorebooks' ? 'Lorebooks' : tab === 'companion' ? 'Desktop companion' : 'Model & prompts'}</h1></div><span className="local-badge">◈ Local-first</span></header>
+      <header className="studio-header"><div><span className="eyebrow">{tab === 'chat' ? 'A LITTLE COMPANY' : 'MAKE YOURSELF AT HOME'}</span><h1>{headerTitle}</h1></div><span className="local-badge">◈ Local-first</span></header>
       {state.error && <div className="error-banner" role="alert"><span>{state.error}</span><button aria-label="Dismiss error" onClick={() => state.setError(null)}>×</button></div>}
       {!snapshot ? <div className="empty-state"><span className="empty-star">✦</span><h2>Getting your companion ready</h2><p>The desktop app starts its own local AI service.</p><p className="muted">{state.info?.error ?? 'Your chats and characters stay in your app data folder.'}</p></div> : <>
         {tab === 'chat' && <>
-          <div className="chat-heading"><div className="companion-identity"><img src={character ? sidecar.avatarUrl(character.id) : '/rig/tray_icon.png'} alt=""/><div><strong>{character?.name ?? 'Choose a character'}</strong><span>{state.generating.includes(snapshot.active_chat?.id ?? '') ? 'Writing a reply…' : snapshot.active_chat?.title || 'Here with you'}</span></div></div><div className="toolbar"><button disabled={!ready || !character} onClick={() => { const next = !historyOpen; setHistoryOpen(next); if (next && character) sidecar.send('chat.list', { character_id: character.id }); }}>◷ History ({snapshot.chats.length})</button><button disabled={!ready || !snapshot.active_chat} onClick={() => { state.clearPrompt(); setInspecting(true); sidecar.send('prompt.inspect', { chat_id: snapshot.active_chat!.id }); }}>Inspect prompt</button><button disabled={!ready || !character || state.generating.length > 0} onClick={() => character && sidecar.send('chat.new', { character_id: character.id })}>＋ New chat</button></div></div>
+          <div className="chat-heading"><div className="companion-identity"><img src={character ? sidecar.avatarUrl(character.id) : '/rig/tray_icon.png'} alt=""/><div><strong>{character?.name ?? 'Choose a character'}</strong><span>{state.generating.includes(snapshot.active_chat?.id ?? '') ? 'Writing a reply…' : snapshot.active_chat?.title || 'Here with you'}</span></div></div><div className="toolbar"><button disabled={!ready || !character} onClick={() => { const next = !historyOpen; setHistoryOpen(next); if (next && character) sidecar.send('chat.list', { character_id: character.id }); }}>◷ {t(lang, 'chat.history')} ({snapshot.chats.length})</button><button disabled={!ready || !snapshot.active_chat} onClick={() => { state.clearPrompt(); setInspecting(true); sidecar.send('prompt.inspect', { chat_id: snapshot.active_chat!.id }); }}>{t(lang, 'chat.inspect')}</button><button disabled={!ready || !character || state.generating.length > 0} onClick={() => character && sidecar.send('chat.new', { character_id: character.id })}>＋ {t(lang, 'chat.new')}</button></div></div>
           <div className="chat-workspace">
             <div className="chat-main-col"><ChatPane ready={ready}/></div>
             {historyOpen && <ChatHistoryDrawer ready={ready} onClose={() => setHistoryOpen(false)}/>}
           </div>
         </>}
         {tab === 'agent' && <AgentPanel ready={ready}/>}
+        {tab === 'workbench' && <WorkbenchPanel ready={ready} onOpenChat={() => setTab('chat')}/>}
         {tab === 'avatars' && <AvatarPacksPanel ready={ready}/>}
         {tab === 'lorebooks' && <LorebooksPanel ready={ready}/>}
         {tab === 'characters' && <Characters ready={ready}/>}
@@ -99,24 +122,26 @@ function ChatHistoryDrawer({ ready, onClose }: { ready: boolean; onClose: () => 
 
 function PromptInspectorModal({ onClose }: { onClose: () => void }) {
   const prompt = useApp(s => s.prompt);
-  const budget = prompt?.budget as Record<string, number> | undefined;
+  const budget = prompt?.budget as Record<string, unknown> | undefined;
   const lorebook = prompt?.lorebook as { tokens_used?: number; budget_tokens?: number; budget_overflowed?: boolean; activated?: Array<Record<string, unknown>>; rejected?: Array<Record<string, unknown>> } | undefined;
+  const memHits = prompt?.memory ?? [];
+  const dbHits = prompt?.databank ?? [];
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <section className="inspector" role="dialog" aria-modal="true" aria-label="Prompt inspector" onClick={event => event.stopPropagation()}>
         <div className="modal-title"><div><span className="eyebrow">TRANSPARENT BY DESIGN</span><h2>Prompt inspector</h2></div><button autoFocus aria-label="Close prompt inspector" onClick={onClose}>×</button></div>
-        <p className="muted">Last LiteLLM request before provider translation. Credentials are omitted. Token counts below are estimates.</p>
+        <p className="muted">Last request before provider translation. Credentials are omitted.</p>
         {prompt ? <>
           <div className="inspector-summary">
             <span>{prompt.model ?? 'No request yet'}</span>
-            <span>~{prompt.token_estimate.toLocaleString()} prompt tokens (estimate)</span>
+            <span>{prompt.token_estimate.toLocaleString()} prompt tokens ({String(budget?.tokenizer ?? 'estimate')})</span>
             {prompt.usage && <span>Measured: {prompt.usage.prompt_tokens.toLocaleString()} in / {prompt.usage.completion_tokens.toLocaleString()} out</span>}
             {prompt.tools && prompt.tools.length > 0 && <span>Tools offered: {prompt.tools.length}</span>}
             {prompt.tool_note && <span className="warning">{prompt.tool_note}</span>}
           </div>
           {budget && budget.context_limit !== undefined && (
             <p className="muted">
-              Budget: {budget.context_limit ? `${budget.total_estimate ?? prompt.token_estimate} / ${budget.available_budget} prompt tokens (${budget.pruned_messages ?? 0} older turns pruned)` : 'Unlimited'} · fixed {budget.fixed_tokens ?? 0} · history {budget.history_tokens ?? 0}
+              Budget: {budget.context_limit ? `${String(budget.total_estimate ?? prompt.token_estimate)} / ${String(budget.available_budget ?? 0)} prompt tokens (${String(budget.pruned_messages ?? 0)} older turns pruned)` : 'Unlimited'} · fixed {String(budget.fixed_tokens ?? 0)} · history {String(budget.history_tokens ?? 0)}
             </p>
           )}
           <pre>{prompt.request ? JSON.stringify(prompt.request, null, 2) : 'Send a message to capture the first prompt.'}</pre>
@@ -125,6 +150,18 @@ function PromptInspectorModal({ onClose }: { onClose: () => void }) {
             <details>
               <summary>Lorebook trace ({lorebook.activated?.length ?? 0} activated, {lorebook.rejected?.length ?? 0} skipped · {lorebook.tokens_used ?? 0}/{lorebook.budget_tokens ?? 0} tokens)</summary>
               <pre>{JSON.stringify(lorebook, null, 2)}</pre>
+            </details>
+          )}
+          {memHits.length > 0 && (
+            <details>
+              <summary>Recalled episodic memories ({memHits.length})</summary>
+              <pre>{JSON.stringify(memHits, null, 2)}</pre>
+            </details>
+          )}
+          {dbHits.length > 0 && (
+            <details>
+              <summary>Data Bank RAG chunks ({dbHits.length})</summary>
+              <pre>{JSON.stringify(dbHits, null, 2)}</pre>
             </details>
           )}
         </> : <p>Loading the last request…</p>}
@@ -140,6 +177,10 @@ function ChatPane({ ready }: { ready: boolean }) {
   const chat = state.snapshot?.active_chat;
   const companion = state.snapshot?.companion;
   const settings = state.snapshot?.settings;
+  const lang = settings?.ui_language || 'en';
+  const wb = state.snapshot?.workbench;
+  const activeGroup = wb?.groups.find(g => g.chat_id === chat?.id);
+  const quickReplies = (wb?.quick_replies ?? []).filter(q => q.enabled);
   const busy = !!chat && state.generating.includes(chat.id);
   useEffect(() => { bottom.current?.scrollIntoView({ block: 'end' }); }, [chat?.messages, chat?.id]);
   function send(event: FormEvent) { event.preventDefault(); if (text.trim() && ready && !busy && sidecar.send('chat.send', { chat_id: chat?.id, text: text.trim() })) setText(''); }
@@ -147,19 +188,52 @@ function ChatPane({ ready }: { ready: boolean }) {
   return <><section className="messages" aria-label="Conversation messages">
     <div className="conversation-start"><span/>A new little moment<span/></div>
     {chat?.messages.map(message => <MessageRow key={message.id} message={message} disabled={!ready || busy}/>)}
-    {!chat?.messages.length && <div className="empty-state"><h2>Say hello.</h2><p>Choose a character and start a conversation.</p></div>}<div ref={bottom}/>
-  </section><div className="composer-wrap"><form className="composer" onSubmit={send}><label className="sr-only" htmlFor="chat-message">Message your companion</label><textarea id="chat-message" maxLength={20000} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="Tell me what's on your mind…" rows={2}/><div className="composer-bottom"><span>{voiceStatus ?? settings?.model ?? 'Choose a model'}</span><div className="toolbar"><button type="button" aria-pressed={!!settings?.voice_enabled} disabled={!ready} onClick={() => sidecar.send('settings.update', { patch: { voice_enabled: !settings?.voice_enabled } })}>{settings?.voice_enabled ? '♫ Voice' : '♪ Voice'}</button><button type="button" aria-pressed={!!companion?.mic} disabled={!ready} onClick={() => sidecar.send('companion.control', { action: companion?.live ? (companion.mic ? 'ptt_stop' : 'ptt_start') : (companion?.mic ? 'mic_stop' : 'mic_start') })}>{companion?.mic ? '● Stop' : '○ Mic'}</button>{busy ? <button type="button" onClick={() => chat && sidecar.send('chat.stop', { chat_id: chat.id })}>■ Stop</button> : <button className="primary" disabled={!ready || !chat || !text.trim()}>Send ↗</button>}</div></div></form><div className="composer-hint">Enter to send · Shift + Enter for a new line <span>Screen access is off</span></div></div></>;
+    {!chat?.messages.length && <div className="empty-state"><h2>{t(lang, 'chat.hello')}</h2><p>{t(lang, 'chat.choose_char')}</p></div>}<div ref={bottom}/>
+  </section><div className="composer-wrap">
+    {activeGroup && (
+      <div className="toolbar" style={{ marginBottom: 6 }}>
+        <span className="muted">Group ({activeGroup.name}):</span>
+        <button type="button" disabled={!ready || busy} onClick={() => sidecar.send('group.trigger', { group_id: activeGroup.id })}>Auto turn</button>
+        {activeGroup.member_ids.map(mid => {
+          const ch = state.snapshot?.characters.find(c => c.id === mid);
+          return (
+            <button key={mid} type="button" disabled={!ready || busy} onClick={() => sidecar.send('group.trigger', { group_id: activeGroup.id, character_id: mid })}>
+              {ch?.name || mid}
+            </button>
+          );
+        })}
+      </div>
+    )}
+    {quickReplies.length > 0 && (
+      <div className="toolbar" style={{ marginBottom: 6 }}>
+        {quickReplies.map(qr => (
+          <button key={qr.id} type="button" disabled={!ready || !chat || busy} onClick={() => chat && sidecar.send('chat.send', { chat_id: chat.id, text: qr.command })}>
+            {qr.icon ? `${qr.icon} ` : ''}{qr.label}
+          </button>
+        ))}
+      </div>
+    )}
+    <form className="composer" onSubmit={send}><label className="sr-only" htmlFor="chat-message">Message your companion</label><textarea id="chat-message" maxLength={20000} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder={t(lang, 'chat.placeholder')} rows={2}/><div className="composer-bottom"><span>{voiceStatus ?? `${settings?.backend ?? 'litellm'} · ${settings?.model ?? 'Choose a model'}`}</span><div className="toolbar"><button type="button" aria-pressed={!!settings?.voice_enabled} disabled={!ready} onClick={() => sidecar.send('settings.update', { patch: { voice_enabled: !settings?.voice_enabled } })}>{settings?.voice_enabled ? '♫ Voice' : '♪ Voice'}</button><button type="button" aria-pressed={!!companion?.mic} disabled={!ready} onClick={() => sidecar.send('companion.control', { action: companion?.live ? (companion.mic ? 'ptt_stop' : 'ptt_start') : (companion?.mic ? 'mic_stop' : 'mic_start') })}>{companion?.mic ? '● Stop' : '○ Mic'}</button>{busy ? <button type="button" onClick={() => chat && sidecar.send('chat.stop', { chat_id: chat.id })}>■ {t(lang, 'chat.stop')}</button> : <button className="primary" disabled={!ready || !chat || !text.trim()}>{t(lang, 'chat.send')} ↗</button>}</div></div></form><div className="composer-hint">Enter to send · Shift + Enter for a new line <span>Screen access is off</span></div></div></>;
 }
 
 function MessageRow({ message, disabled }: { message: Message; disabled: boolean }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.text);
   const snapshot = useApp(s => s.snapshot);
-  const name = message.role === 'user' ? snapshot?.settings.user_name : snapshot?.characters.find(c => c.id === snapshot.active_character_id)?.name;
+  const translated = useApp(s => s.translations[message.id]);
+  const lang = snapshot?.settings.ui_language || 'en';
+  const name = message.role === 'user'
+    ? snapshot?.settings.user_name
+    : (message.speaker_name || snapshot?.characters.find(c => c.id === (message.speaker_id || snapshot.active_character_id))?.name);
+  const imgMatch = message.text.match(/\/generated\/(img_[a-f0-9]+\.png)/);
   return <article className={`message ${message.role}`}><div className="message-avatar">{message.role === 'user' ? 'You' : '✦'}</div><div className="message-content"><div className="message-meta"><strong>{name ?? message.role}</strong><time>{new Date(message.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{message.emotion && <span className="emotion-label">{message.emotion.toLowerCase()}</span>}</div>
     {message.tool_steps?.length ? <ToolSteps steps={message.tool_steps}/> : null}
-    {editing ? <form className="edit-message" onSubmit={event => { event.preventDefault(); if (sidecar.send('chat.edit', { chat_id: message.chat_id, message_id: message.id, text: draft })) setEditing(false); }}><textarea aria-label="Edit message" value={draft} onChange={event => setDraft(event.target.value)} maxLength={20000}/><button className="primary" disabled={disabled}>Save edit</button><button type="button" onClick={() => setEditing(false)}>Cancel</button></form> : <p className="message-text">{message.text || '…'}</p>}
-    <div className="message-actions"><button disabled={disabled} onClick={() => { setDraft(message.text); setEditing(true); }}>Edit</button><button disabled={disabled} onClick={() => sidecar.send('chat.delete', { chat_id: message.chat_id, message_id: message.id })}>Delete</button><button disabled={disabled} onClick={() => sidecar.send('chat.branch', { chat_id: message.chat_id, message_id: message.id, swipe_index: message.swipe_id })}>⑂ Branch</button>{message.role === 'assistant' && <><button disabled={disabled} onClick={() => sidecar.send('chat.regenerate', { chat_id: message.chat_id, message_id: message.id })}>↻ Regenerate</button><div className="swipes"><button aria-label="Previous response draft" disabled={disabled || message.swipe_id <= 0} onClick={() => sidecar.send('chat.swipe', { chat_id: message.chat_id, message_id: message.id, index: message.swipe_id - 1 })}>‹</button><span>{message.swipe_id + 1}/{message.swipe_count}</span><button aria-label="Next response draft" disabled={disabled || message.swipe_id + 1 >= message.swipe_count} onClick={() => sidecar.send('chat.swipe', { chat_id: message.chat_id, message_id: message.id, index: message.swipe_id + 1 })}>›</button></div></>}</div>
+    {editing ? <form className="edit-message" onSubmit={event => { event.preventDefault(); if (sidecar.send('chat.edit', { chat_id: message.chat_id, message_id: message.id, text: draft })) setEditing(false); }}><textarea aria-label="Edit message" value={draft} onChange={event => setDraft(event.target.value)} maxLength={20000}/><button className="primary" disabled={disabled}>Save edit</button><button type="button" onClick={() => setEditing(false)}>Cancel</button></form> : <>
+      <p className="message-text">{message.text || '…'}</p>
+      {imgMatch && <img src={sidecar.generatedUrl(imgMatch[1])} alt="Generated visual" style={{ maxWidth: 320, borderRadius: 10, marginTop: 8, border: '1px solid rgba(255,255,255,0.12)' }}/>}
+      {translated && <p className="muted" style={{ marginTop: 6 }}><strong>[{translated.target_lang}]</strong> {translated.text}</p>}
+    </>}
+    <div className="message-actions"><button disabled={disabled} onClick={() => { setDraft(message.text); setEditing(true); }}>Edit</button><button disabled={disabled} onClick={() => sidecar.send('chat.delete', { chat_id: message.chat_id, message_id: message.id })}>Delete</button><button disabled={disabled} onClick={() => sidecar.send('chat.branch', { chat_id: message.chat_id, message_id: message.id, swipe_index: message.swipe_id })}>⑂ Branch</button>{message.text.trim() && <button disabled={disabled} onClick={() => sidecar.send('translate.run', { text: message.text, target_lang: snapshot?.settings.translate_target_lang || 'en', message_id: message.id })}>{t(lang, 'chat.translate')}</button>}{message.role === 'assistant' && <><button disabled={disabled} onClick={() => sidecar.send('chat.regenerate', { chat_id: message.chat_id, message_id: message.id })}>↻ Regenerate</button><div className="swipes"><button aria-label="Previous response draft" disabled={disabled || message.swipe_id <= 0} onClick={() => sidecar.send('chat.swipe', { chat_id: message.chat_id, message_id: message.id, index: message.swipe_id - 1 })}>‹</button><span>{message.swipe_id + 1}/{message.swipe_count}</span><button aria-label="Next response draft" disabled={disabled || message.swipe_id + 1 >= message.swipe_count} onClick={() => sidecar.send('chat.swipe', { chat_id: message.chat_id, message_id: message.id, index: message.swipe_id + 1 })}>›</button></div></>}</div>
   </div></article>;
 }
 
@@ -174,13 +248,76 @@ function Characters({ ready }: { ready: boolean }) {
 function SettingsForm({ settings, ready }: { settings: Settings; ready: boolean }) {
   const [patch, setPatch] = useState<SettingsPatch>({});
   const [notice, setNotice] = useState('');
+  const [memQuery, setMemQuery] = useState('');
+  const memSummary = useApp(s => s.snapshot?.memory);
+  const memList = useApp(s => s.memoryList);
+  const memSearch = useApp(s => s.memorySearch);
+  const activeChar = useApp(s => s.snapshot?.active_character_id);
+  const wb = useApp(s => s.snapshot?.workbench);
+  const fetchedModels = useApp(s => s.workbenchModels);
+  const lang = settings.ui_language || 'en';
   const value = { ...settings, ...patch };
   function change<K extends keyof SettingsPatch>(key: K, next: SettingsPatch[K]) { setPatch(previous => ({ ...previous, [key]: next })); setNotice(''); }
   return <form className="settings-content" onSubmit={event => { event.preventDefault(); if (sidecar.send('settings.update', { patch })) setNotice('Saving settings…'); }}>
-    <div className="section-heading"><div><h2>The mind behind the company.</h2><p className="muted">Connect a local model or your own cloud API. Providers receive the assembled chat prompt.</p></div><button className="primary" disabled={!ready || Object.keys(patch).length === 0}>Save changes</button></div>{notice && <p role="status">{notice}</p>}
-    <fieldset><legend>Model connection</legend><label>Provider preset<select defaultValue="" onChange={event => { const presets: Record<string, [string, string]> = { local: ['openai/local-model', 'http://127.0.0.1:1234/v1'], ollama: ['ollama/llama3.1', 'http://127.0.0.1:11434'], openclaw: ['openai/openclaw/default', 'http://127.0.0.1:18800/v1'], openai: ['openai/', ''], anthropic: ['anthropic/', ''], openrouter: ['openrouter/', ''] }; const preset = presets[event.target.value]; if (preset) setPatch(p => ({ ...p, model: preset[0], api_base: preset[1] })); }}><option value="">Choose a starting point…</option><option value="local">LM Studio / llama.cpp (OpenAI-compatible)</option><option value="ollama">Ollama</option><option value="openclaw">OpenClaw Gateway (Agent Brain)</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="openrouter">OpenRouter</option></select></label><div className="form-grid"><label>LiteLLM model ID<input required value={value.model} maxLength={250} onChange={event => change('model', event.target.value)} placeholder="provider/model"/><small>Enter the exact installed or provider model name.</small></label><label>API base URL<input value={value.api_base} onChange={event => change('api_base', event.target.value)} placeholder="Leave blank for the provider default"/></label><label>API key<input type="password" autoComplete="new-password" value={patch.api_key ?? ''} onChange={event => change('api_key', event.target.value)} placeholder={settings.api_key ? 'Key saved · enter to replace or clear' : 'Optional for a local model'}/><small>Stored in your local app database. Never included in state broadcasts.</small></label><label>Your name<input value={value.user_name} maxLength={100} onChange={event => change('user_name', event.target.value)}/></label></div></fieldset>
-    <fieldset><legend>Sampling</legend><div className="form-grid sampling">{([['temperature', 'Temperature', 0, 2, 0.05], ['top_p', 'Top-p', 0, 1, 0.01], ['min_p', 'Min-p', 0, 1, 0.01], ['top_k', 'Top-k', 0, 1000, 1], ['repetition_penalty', 'Repetition penalty', 0.01, 2, 0.01], ['max_tokens', 'Max reply tokens', 1, 32768, 1], ['max_history_messages', 'History messages', 1, 500, 1]] as const).map(([key, label, min, max, step]) => <label key={key}>{label}<input type="number" required min={min} max={max} step={step} value={value[key]} onChange={event => change(key, Number(event.target.value))}/></label>)}</div><p className="muted">Sampler availability depends on the selected model backend.</p></fieldset>
+    <div className="section-heading"><div><h2>The mind behind the company.</h2><p className="muted">Connect a local Chat or Text Completion server, or cloud APIs. Providers receive the assembled prompt.</p></div><button className="primary" disabled={!ready || Object.keys(patch).length === 0}>{t(lang, 'settings.save')}</button></div>{notice && <p role="status">{notice}</p>}
+    <fieldset><legend>{t(lang, 'settings.backend')}</legend><label>Provider catalog preset ({wb?.providers.length ?? 0} backends)<select defaultValue="" onChange={event => { const prov = wb?.providers.find(p => p.id === event.target.value); if (prov) setPatch(p => ({ ...p, backend: prov.backend, api_mode: prov.api_mode, model: prov.model, api_base: prov.api_base })); }}><option value="">Choose a starting point…</option>{(wb?.providers ?? []).map(prov => <option key={prov.id} value={prov.id}>{prov.name}</option>)}</select></label>
+      <div className="form-grid">
+        <label>Backend driver<select value={value.backend} onChange={event => change('backend', event.target.value as Settings['backend'])}><option value="litellm">LiteLLM (OpenAI / Cloud / Ollama Chat)</option><option value="koboldcpp">KoboldCpp (Direct Text Completion)</option><option value="llamacpp">llama.cpp Server (Direct /completion)</option><option value="ooba_text">Oobabooga / TabbyAPI / vLLM (/v1/completions)</option><option value="novelai">NovelAI Direct API</option><option value="horde">AI Horde Distributed</option></select></label>
+        <label>API mode<select value={value.api_mode} onChange={event => change('api_mode', event.target.value as Settings['api_mode'])}><option value="chat">Chat Completion (messages)</option><option value="text">Text Completion (Instruct formatted)</option></select></label>
+        <label>Instruct template (Text mode)<select value={value.instruct_template} onChange={event => change('instruct_template', event.target.value)}>{(wb?.instruct_templates ?? [{ id: 'chatml', name: 'ChatML' }]).map(tpl => <option key={tpl.id} value={tpl.id}>{tpl.name}</option>)}</select></label>
+        <label>Model ID<input required value={value.model} maxLength={250} onChange={event => change('model', event.target.value)} placeholder="provider/model"/><small>Enter exact model ID or click Fetch Models below.</small></label>
+        <label>API base URL<input value={value.api_base} onChange={event => change('api_base', event.target.value)} placeholder="Leave blank for provider default"/></label>
+        <label>API key<input type="password" autoComplete="new-password" value={patch.api_key ?? ''} onChange={event => change('api_key', event.target.value)} placeholder={settings.api_key ? 'Key saved · enter to replace or clear' : 'Optional for local models'}/><small>Stored locally in SQLite. Never included in broadcasts.</small></label>
+        <label>NovelAI API key<input type="password" autoComplete="new-password" value={patch.novelai_api_key ?? ''} onChange={event => change('novelai_api_key', event.target.value)} placeholder={settings.novelai_api_key ? 'NovelAI key saved' : 'pst-... (only for NovelAI)'}/></label>
+        <label>AI Horde API key<input type="password" autoComplete="new-password" value={patch.horde_api_key ?? ''} onChange={event => change('horde_api_key', event.target.value)} placeholder={settings.horde_api_key ? 'Horde key saved' : '0000000000 = anonymous'}/></label>
+        <label>Your name<input value={value.user_name} maxLength={100} onChange={event => change('user_name', event.target.value)}/></label>
+      </div>
+      <div className="toolbar" style={{ marginTop: 8 }}>
+        <button type="button" disabled={!ready} onClick={() => sidecar.send('backend.list_models', { backend: value.backend, api_base: value.api_base, api_key: patch.api_key ?? '' })}>{t(lang, 'settings.fetch_models')}</button>
+        {fetchedModels.length > 0 && <span className="muted">{fetchedModels.length} model(s) discovered:</span>}
+      </div>
+      {fetchedModels.length > 0 && (
+        <div className="toolbar" style={{ flexWrap: 'wrap', marginTop: 6 }}>
+          {fetchedModels.slice(0, 30).map(m => (
+            <button key={m} type="button" onClick={() => change('model', value.backend === 'litellm' && !m.includes('/') ? `openai/${m}` : m)}>
+              {m}
+            </button>
+          ))}
+        </div>
+      )}
+    </fieldset>
+    <fieldset><legend>{t(lang, 'settings.samplers')}</legend><div className="form-grid sampling">{([['temperature', 'Temperature', 0, 2, 0.05], ['top_p', 'Top-p', 0, 1, 0.01], ['min_p', 'Min-p', 0, 1, 0.01], ['top_k', 'Top-k', 0, 1000, 1], ['repetition_penalty', 'Repetition penalty', 0.01, 2, 0.01], ['max_tokens', 'Max reply tokens', 1, 32768, 1], ['max_history_messages', 'History messages', 1, 500, 1]] as const).map(([key, label, min, max, step]) => <label key={key}>{label}<input type="number" required min={min} max={max} step={step} value={value[key]} onChange={event => change(key, Number(event.target.value))}/></label>)}</div>
+      <details style={{ marginTop: 10 }}>
+        <summary>Advanced samplers (DRY, XTC, Mirostat, Typical-P, Top-A, TFS, Stop/Ban strings)</summary>
+        <div className="form-grid sampling" style={{ marginTop: 8 }}>
+          {([
+            ['typical_p', 'Typical-P', 0, 1, 0.01],
+            ['top_a', 'Top-A', 0, 2, 0.01],
+            ['tfs', 'Tail Free Sampling', 0, 1, 0.01],
+            ['smoothing_factor', 'Smoothing factor', 0, 10, 0.05],
+            ['mirostat_mode', 'Mirostat mode (0/1/2)', 0, 2, 1],
+            ['mirostat_tau', 'Mirostat tau', 0, 20, 0.1],
+            ['mirostat_eta', 'Mirostat eta', 0, 1, 0.01],
+            ['dry_multiplier', 'DRY multiplier', 0, 5, 0.05],
+            ['dry_base', 'DRY base', 1, 4, 0.05],
+            ['dry_allowed_length', 'DRY allowed length', 0, 20, 1],
+            ['xtc_threshold', 'XTC threshold', 0, 1, 0.01],
+            ['xtc_probability', 'XTC probability', 0, 1, 0.01],
+            ['frequency_penalty', 'Frequency penalty', -2, 2, 0.05],
+            ['presence_penalty', 'Presence penalty', -2, 2, 0.05],
+          ] as const).map(([key, label, min, max, step]) => (
+            <label key={key}>{label}<input type="number" min={min} max={max} step={step} value={value[key]} onChange={event => change(key, Number(event.target.value))}/></label>
+          ))}
+        </div>
+        <div className="form-grid" style={{ marginTop: 8 }}>
+          <label>Stop strings (one per line)<textarea rows={2} value={value.stop_strings} onChange={event => change('stop_strings', event.target.value)} placeholder={'### User:\n<|eot_id|>'}/></label>
+          <label>Banned tokens (comma/newline-separated)<textarea rows={2} value={value.banned_tokens} onChange={event => change('banned_tokens', event.target.value)} placeholder="delve, tapestry"/></label>
+        </div>
+      </details>
+      <p className="muted">Sampler availability depends on the selected model backend.</p>
+    </fieldset>
     <fieldset><legend>Persona & prompts</legend><label>Your persona<textarea rows={3} maxLength={20000} value={value.persona_description} onChange={event => change('persona_description', event.target.value)}/></label><label>Main system prompt<textarea rows={4} maxLength={20000} value={value.main_prompt} onChange={event => change('main_prompt', event.target.value)}/></label><label>Post-history instructions<textarea rows={3} maxLength={20000} value={value.jailbreak_prompt} onChange={event => change('jailbreak_prompt', event.target.value)}/></label><label className="checkbox-label"><input type="checkbox" checked={value.prefer_character_prompt} onChange={event => change('prefer_character_prompt', event.target.checked)}/>Prefer character card system prompt</label><label className="checkbox-label"><input type="checkbox" checked={value.prefer_character_jailbreak} onChange={event => change('prefer_character_jailbreak', event.target.checked)}/>Prefer character post-history instructions</label><label className="checkbox-label"><input type="checkbox" checked={value.tag_instructions} onChange={event => change('tag_instructions', event.target.checked)}/>Request avatar emotion and action tags</label></fieldset>
+    <fieldset><legend>Long-term Episodic Memory (LanceDB)</legend><p className="muted">Indexes past conversations so your companion can recall facts from earlier sessions. Backend: <code>{memList?.backend ?? memSummary?.backend ?? 'local-cosine'}</code> · Stored episodes: <strong>{memList?.count ?? memSummary?.count ?? 0}</strong></p><label className="checkbox-label"><input type="checkbox" checked={value.memory_enabled} onChange={event => change('memory_enabled', event.target.checked)}/>Enable episodic memory recall &amp; indexing</label><div className="form-grid sampling"><label>Retrieved memories per reply<input type="number" min={1} max={20} value={value.memory_top_k} onChange={event => change('memory_top_k', Number(event.target.value))}/></label><label>Embedding model (blank = offline local hash vectors)<input value={value.memory_embedding_model} onChange={event => change('memory_embedding_model', event.target.value)} placeholder="e.g. text-embedding-3-small"/></label></div><div className="toolbar"><button type="button" disabled={!ready || !activeChar} onClick={() => sidecar.send('memory.reindex', { character_id: activeChar, limit: 200 })}>Index past chats</button><button type="button" disabled={!ready} onClick={() => sidecar.send('memory.list', { character_id: activeChar, limit: 30 })}>Refresh list</button><button type="button" disabled={!ready} onClick={() => sidecar.send('memory.clear', { character_id: activeChar })}>Clear character memory</button></div><div className="toolbar"><input value={memQuery} onChange={event => setMemQuery(event.target.value)} placeholder="Search remembered conversations…"/><button type="button" disabled={!ready || !memQuery.trim()} onClick={() => sidecar.send('memory.search', { query: memQuery.trim(), character_id: activeChar, limit: 8 })}>Search</button></div>{(memSearch?.episodes ?? memList?.episodes ?? []).slice(0, 10).map(ep => <div key={ep.id} className="subcard-head"><span>{ep.score !== undefined ? `[${ep.score}] ` : ''}{ep.summary}</span><button type="button" onClick={() => sidecar.send('memory.delete', { memory_id: ep.id })}>×</button></div>)}</fieldset>
     <PromptManager value={value} onChange={change}/>
   </form>;
 }

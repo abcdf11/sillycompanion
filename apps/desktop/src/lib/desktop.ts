@@ -18,6 +18,13 @@ export async function observePetMotion(
   if (!isTauri()) return () => {};
   return listen<{ x: number; y: number; walking: boolean; perched?: boolean; surface?: string }>('pet://motion', event => callback(event.payload));
 }
+export async function setActiveWindowSharing(enabled: boolean) {
+  if (isTauri()) await invoke('set_active_window_sharing', { enabled });
+}
+export async function observeActiveWindow(callback: (title: string) => void) {
+  if (!isTauri()) return () => {};
+  return listen<{ title: string }>('pet://active-window', event => callback(event.payload.title));
+}
 export async function dragPet() {
   if (!isTauri()) return;
   await invoke('set_clickthrough_enabled', { enabled: false });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AvatarRenderer, type AvatarDefinition, type AvatarMotion } from '../avatar/AvatarRenderer';
-import { configurePet, dragPet, observePetMotion, publishHitRegions, toggleStudio } from '../lib/desktop';
+import { configurePet, dragPet, observeActiveWindow, observePetMotion, publishHitRegions, setActiveWindowSharing, toggleStudio } from '../lib/desktop';
 import { sidecar } from '../lib/sidecar';
 import { useApp } from '../lib/store';
 import type { AlphaMask, HitRegion } from '../protocol';
@@ -91,12 +91,26 @@ export function PetWindow() {
       Object.assign(motion.current, value);
       if (typeof value.perched === 'boolean') setPerched(value.perched);
     }).then(callback => { if (disposed) callback(); else unlisten = callback; });
-    const offLevel = sidecar.onLevel(amplitude => { motion.current.amplitude = amplitude; });
+    const offLevel = sidecar.onLevel((amplitude, viseme) => {
+      motion.current.amplitude = amplitude;
+      motion.current.viseme = viseme;
+    });
     return () => { disposed = true; unlisten?.(); offLevel(); };
   }, []);
   useEffect(() => {
     if (settings) void configurePet(settings.pet_roam, settings.pet_always_on_top, settings.pet_perch, settings.pet_reduced_motion).catch(error => state.setError(String(error)));
   }, [settings?.pet_roam, settings?.pet_always_on_top, settings?.pet_perch, settings?.pet_reduced_motion]);
+  const shareWindow = !!settings?.share_active_window && !settings?.pet_blindfold && connected;
+  useEffect(() => {
+    // Off by default: the Rust watcher only reads the foreground title while this is true.
+    void setActiveWindowSharing(shareWindow).catch(error => state.setError(String(error)));
+    if (!shareWindow) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void observeActiveWindow(title => { sidecar.send('context.active_window', { title }); })
+      .then(callback => { if (disposed) callback(); else unlisten = callback; });
+    return () => { disposed = true; unlisten?.(); };
+  }, [shareWindow]);
   useEffect(() => {
     setBubbleVisible(true);
     if (busy || companion?.speaking) return;
@@ -153,6 +167,7 @@ export function PetWindow() {
       <button aria-label="Toggle spoken replies" aria-pressed={settings?.voice_enabled} disabled={!connected} onClick={() => sidecar.send('settings.update', { patch: { voice_enabled: !settings?.voice_enabled } })}>{settings?.voice_enabled ? '♫' : '♪'} Voice</button>
       <button aria-label="Toggle blindfold" aria-pressed={settings?.pet_blindfold} disabled={!connected} onClick={() => sidecar.send('settings.update', { patch: { pet_blindfold: !settings?.pet_blindfold } })}>◉ Eyes</button>
       <button disabled={!connected} aria-pressed={!!companion?.mic} aria-label={companion?.mic ? 'Stop recording and send' : 'Click to talk'} onClick={() => sidecar.send('companion.control', { action: companion?.live ? (companion.mic ? 'ptt_stop' : 'ptt_start') : (companion?.mic ? 'mic_stop' : 'mic_start') })}>{companion?.mic ? '● Stop' : '○ Mic'}</button>
+      <button disabled={!connected || (!settings?.gemini_api_key && !companion?.live)} aria-pressed={!!companion?.live} aria-label={companion?.live ? 'End Live API call' : 'Start Live API call with screen, audio & OpenClaw'} onClick={() => sidecar.send('companion.control', { action: companion?.live ? 'stop_live' : 'start_live_full' })}>{companion?.live ? '■ End Live' : '◉ Live'}</button>
     </div>
     {showReply ? <form className="pet-reply" data-hit onSubmit={event => { event.preventDefault(); if (reply.trim() && !busy && sidecar.send('chat.send', { chat_id: chat?.id, text: reply.trim() })) setReply(''); }}>
       <label className="sr-only" htmlFor="pet-message">Quick reply</label><input id="pet-message" maxLength={20000} value={reply} onChange={event => setReply(event.target.value)} placeholder="Say something…" autoComplete="off"/>

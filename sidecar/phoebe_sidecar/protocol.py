@@ -189,6 +189,125 @@ class AgentOpenClawRun(BaseModel):
     chat_id: str | None = None
 
 
+class PresetImport(BaseModel):
+    preset: dict[str, Any]
+
+
+class PresetExport(BaseModel):
+    name: str = Field(default="SillyCompanion Preset", min_length=1, max_length=120)
+
+
+class MemorySearch(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    character_id: str | None = None
+    limit: int = Field(default=8, ge=1, le=50)
+
+
+class MemoryList(BaseModel):
+    character_id: str | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class MemoryDelete(BaseModel):
+    memory_id: str = Field(min_length=1, max_length=128)
+
+
+class MemoryReindex(BaseModel):
+    character_id: str | None = None
+    limit: int = Field(default=200, ge=1, le=2000)
+
+
+class BackendListModels(BaseModel):
+    backend: str = "litellm"
+    api_base: str = ""
+    api_key: str = ""
+
+
+class ModelPresetApply(BaseModel):
+    preset_id: str = Field(min_length=1, max_length=80)
+
+
+class RegexSave(BaseModel):
+    script_id: str | None = None
+    name: str = Field(min_length=1, max_length=120)
+    enabled: bool = True
+    find_regex: str = Field(min_length=1, max_length=500)
+    replace_string: str = Field(default="", max_length=4000)
+    placement: list[Literal["user_input", "ai_output", "prompt"]] = Field(default_factory=lambda: ["ai_output"])
+    min_depth: int = Field(default=0, ge=0, le=500)
+    max_depth: int = Field(default=0, ge=0, le=500)
+    trim_strings: list[str] = Field(default_factory=list)
+
+
+class RegexRef(BaseModel):
+    script_id: str = Field(min_length=1, max_length=128)
+
+
+class QuickReplySave(BaseModel):
+    reply_id: str | None = None
+    label: str = Field(min_length=1, max_length=80)
+    command: str = Field(min_length=1, max_length=4000)
+    icon: str = Field(default="", max_length=16)
+    enabled: bool = True
+
+
+class QuickReplyRef(BaseModel):
+    reply_id: str = Field(min_length=1, max_length=128)
+
+
+class ScriptRun(BaseModel):
+    script: str = Field(min_length=1, max_length=8000)
+    chat_id: str | None = None
+
+
+class GroupSave(BaseModel):
+    group_id: str | None = None
+    name: str = Field(min_length=1, max_length=120)
+    member_ids: list[str] = Field(default_factory=list)
+    muted_ids: list[str] = Field(default_factory=list)
+    activation_strategy: Literal["natural", "list", "pooled", "manual"] = "natural"
+    allow_self_responses: bool = False
+
+
+class GroupRef(BaseModel):
+    group_id: str = Field(min_length=1, max_length=128)
+
+
+class GroupTrigger(BaseModel):
+    group_id: str = Field(min_length=1, max_length=128)
+    character_id: str | None = None
+
+
+class DataBankUpload(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    content: str = Field(min_length=1, max_length=500000)
+    scope: Literal["global", "character", "chat"] = "global"
+    scope_id: str = ""
+
+
+class DataBankRef(BaseModel):
+    doc_id: str = Field(min_length=1, max_length=128)
+    enabled: bool = True
+
+
+class DataBankSearch(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    character_id: str | None = None
+    chat_id: str | None = None
+    limit: int = Field(default=6, ge=1, le=20)
+
+
+class ImageGenerate(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    chat_id: str | None = None
+
+
+class TranslateRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=12000)
+    target_lang: str = Field(default="en", min_length=1, max_length=24)
+    message_id: str | None = None
+
+
 class SettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     user_name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -196,12 +315,31 @@ class SettingsPatch(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=250)
     api_base: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
     api_key: str | None = Field(default=None, max_length=4000)
+    api_mode: Literal["chat", "text"] | None = None
+    backend: Literal["litellm", "koboldcpp", "llamacpp", "ooba_text", "novelai", "horde"] | None = None
+    instruct_template: str | None = Field(default=None, max_length=60)
+    novelai_api_key: str | None = Field(default=None, max_length=4000)
+    horde_api_key: str | None = Field(default=None, max_length=4000)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
     max_tokens: int | None = Field(default=None, ge=1, le=32768)
     min_p: float | None = Field(default=None, ge=0, le=1)
     top_k: int | None = Field(default=None, ge=0, le=1000)
     repetition_penalty: float | None = Field(default=None, gt=0, le=2)
+    typical_p: float | None = Field(default=None, ge=0, le=1)
+    top_a: float | None = Field(default=None, ge=0, le=2)
+    tfs: float | None = Field(default=None, ge=0, le=1)
+    smoothing_factor: float | None = Field(default=None, ge=0, le=10)
+    mirostat_mode: int | None = Field(default=None, ge=0, le=2)
+    mirostat_tau: float | None = Field(default=None, ge=0, le=20)
+    mirostat_eta: float | None = Field(default=None, ge=0, le=1)
+    dry_multiplier: float | None = Field(default=None, ge=0, le=5)
+    dry_base: float | None = Field(default=None, ge=1, le=4)
+    dry_allowed_length: int | None = Field(default=None, ge=0, le=20)
+    xtc_threshold: float | None = Field(default=None, ge=0, le=1)
+    xtc_probability: float | None = Field(default=None, ge=0, le=1)
+    banned_tokens: str | None = Field(default=None, max_length=2000)
+    stop_strings: str | None = Field(default=None, max_length=2000)
     frequency_penalty: float | None = Field(default=None, ge=-2, le=2)
     presence_penalty: float | None = Field(default=None, ge=-2, le=2)
     max_history_messages: int | None = Field(default=None, ge=1, le=500)
@@ -215,6 +353,7 @@ class SettingsPatch(BaseModel):
     lorebook_recursive: bool | None = None
     lorebook_case_sensitive: bool | None = None
     lorebook_match_whole_words: bool | None = None
+    lorebook_use_group_scoring: bool | None = None
     main_prompt: str | None = Field(default=None, max_length=20000)
     jailbreak_prompt: str | None = Field(default=None, max_length=20000)
     nsfw_prompt: str | None = Field(default=None, max_length=20000)
@@ -227,13 +366,28 @@ class SettingsPatch(BaseModel):
     pet_reduced_motion: bool | None = None
     pet_always_on_top: bool | None = None
     pet_blindfold: bool | None = None
+    share_active_window: bool | None = None
     avatar_pack_id: str | None = Field(default=None, min_length=1, max_length=120)
     voice_enabled: bool | None = None
+    tts_provider: Literal["edge", "kokoro", "elevenlabs", "gpt_sovits"] | None = None
+    tts_voice: str | None = Field(default=None, max_length=200)
+    kokoro_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
+    kokoro_voice: str | None = Field(default=None, max_length=200)
+    elevenlabs_api_key: str | None = Field(default=None, max_length=4000)
+    elevenlabs_voice_id: str | None = Field(default=None, max_length=200)
+    elevenlabs_model_id: str | None = Field(default=None, max_length=200)
+    gpt_sovits_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
+    gpt_sovits_ref_audio: str | None = Field(default=None, max_length=2000)
+    gpt_sovits_prompt_text: str | None = Field(default=None, max_length=2000)
+    gpt_sovits_lang: str | None = Field(default=None, max_length=40)
     pc_control_enabled: bool | None = None
     legacy_persona_enabled: bool | None = None
     gemini_api_key: str | None = Field(default=None, max_length=4000)
     live_model: str | None = Field(default=None, min_length=1, max_length=250)
     live_voice: str | None = Field(default=None, min_length=1, max_length=100)
+    live_auto_start: bool | None = None
+    live_continuous_screen: bool | None = None
+    live_continuous_pc_audio: bool | None = None
     heartbeat_enabled: bool | None = None
     heartbeat_quiet_start: int | None = Field(default=None, ge=0, le=23)
     heartbeat_quiet_end: int | None = Field(default=None, ge=0, le=23)
@@ -244,10 +398,24 @@ class SettingsPatch(BaseModel):
     openclaw_token: str | None = Field(default=None, max_length=4000)
     openclaw_model: str | None = Field(default=None, min_length=1, max_length=250)
     openclaw_require_approval: bool | None = None
+    memory_enabled: bool | None = None
+    memory_top_k: int | None = Field(default=None, ge=1, le=20)
+    memory_embedding_model: str | None = Field(default=None, max_length=250)
+    databank_enabled: bool | None = None
+    databank_top_k: int | None = Field(default=None, ge=1, le=12)
+    image_provider: Literal["pollinations", "a1111", "comfyui", "openai"] | None = None
+    image_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
+    image_api_key: str | None = Field(default=None, max_length=4000)
+    image_model: str | None = Field(default=None, max_length=250)
+    translate_provider: Literal["llm", "libretranslate", "deepl"] | None = None
+    translate_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
+    translate_api_key: str | None = Field(default=None, max_length=4000)
+    translate_target_lang: str | None = Field(default=None, max_length=24)
+    ui_language: str | None = Field(default=None, max_length=16)
 
 
 class CompanionControl(BaseModel):
-    action: Literal["start_live", "stop_live", "ptt_start", "ptt_stop", "mic_start", "mic_stop", "install_whisper", "check_screen", "share_screen", "listen_pc", "stop_screen", "stop_pc", "web_start", "web_login", "web_finish", "web_stop", "poke", "grab", "stop_speaking"]
+    action: Literal["start_live", "start_live_full", "stop_live", "ptt_start", "ptt_stop", "mic_start", "mic_stop", "install_whisper", "check_screen", "share_screen", "listen_pc", "stop_screen", "stop_pc", "web_start", "web_login", "web_finish", "web_stop", "poke", "grab", "stop_speaking"]
     text: str = Field(default="", max_length=2000)
 
 
@@ -293,5 +461,27 @@ __all__ = [
     "AgentTriggerRef",
     "AgentTaskRef",
     "AgentVisionCapture",
+    "AgentOpenClawRun",
+    "PresetImport",
+    "PresetExport",
+    "MemorySearch",
+    "MemoryList",
+    "MemoryDelete",
+    "MemoryReindex",
+    "BackendListModels",
+    "ModelPresetApply",
+    "RegexSave",
+    "RegexRef",
+    "QuickReplySave",
+    "QuickReplyRef",
+    "ScriptRun",
+    "GroupSave",
+    "GroupRef",
+    "GroupTrigger",
+    "DataBankUpload",
+    "DataBankRef",
+    "DataBankSearch",
+    "ImageGenerate",
+    "TranslateRequest",
     "SettingsUpdate",
 ]

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod active_window;
 mod clickthrough;
 mod perching;
 mod sidecar;
@@ -25,7 +26,8 @@ fn main() {
         }))
         .manage(sidecar::SidecarState::default())
         .manage(clickthrough::HitTestState::default())
-        .invoke_handler(tauri::generate_handler![sidecar::sidecar_info, clickthrough::set_hit_regions, clickthrough::set_clickthrough_enabled, clickthrough::configure_pet, clickthrough::reset_pet, toggle_studio])
+        .manage(active_window::ActiveWindowState::default())
+        .invoke_handler(tauri::generate_handler![sidecar::sidecar_info, clickthrough::set_hit_regions, clickthrough::set_clickthrough_enabled, clickthrough::configure_pet, clickthrough::reset_pet, active_window::set_active_window_sharing, toggle_studio])
         .setup(|app| {
             let studio = MenuItem::with_id(app, "studio", "Open / hide SillyCompanion", true, None::<&str>)?;
             let pet = MenuItem::with_id(app, "pet", "Show / hide Companion Pet", true, None::<&str>)?;
@@ -54,6 +56,7 @@ fn main() {
                 pet.show()?;
             }
             clickthrough::start(app.handle().clone());
+            active_window::start(app.handle().clone());
             if let Err(error) = sidecar::start(app.handle()) { sidecar::fail(app.handle(), format!("Cannot start AI sidecar: {error}")); }
             Ok(())
         })

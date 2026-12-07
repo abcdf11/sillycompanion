@@ -70,13 +70,47 @@ from .protocol import (
     Hello,
     LorebookRef,
     LorebookSave,
+    BackendListModels,
+    DataBankRef,
+    DataBankSearch,
+    DataBankUpload,
+    GroupRef,
+    GroupSave,
+    GroupTrigger,
+    ImageGenerate,
+    MemoryDelete,
+    MemoryList,
+    MemoryReindex,
+    MemorySearch,
+    ModelPresetApply,
+    PresetExport,
+    PresetImport,
+    QuickReplyRef,
+    QuickReplySave,
+    RegexRef,
+    RegexSave,
+    ScriptRun,
     SettingsUpdate,
+    TranslateRequest,
     Envelope,
     CompanionControl,
     ApprovalDecision,
     make,
 )
 from .macro_vars import MacroVariables
+from .memory import EpisodicMemoryStore
+from .presets import export_st_preset, import_st_preset
+from .privacy import sanitize_window_title
+from .backends import MODEL_PRESETS, PROVIDER_CATALOG, list_backend_models, list_instruct_templates
+from .workbench import (
+    apply_regex_scripts,
+    build_chunk_records,
+    generate_image,
+    pick_group_speaker,
+    run_stscript,
+    search_databank,
+    translate_text,
+)
 from .agent.tools import TOOL_USE_GUIDANCE, build_tool_specs, parse_arguments, result_for_model, step_status
 from .store import Message, Store
 from .companion import CompanionRuntime
@@ -96,12 +130,31 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "model": "lm_studio/google/gemma-4-e4b",
     "api_base": "http://127.0.0.1:1234/v1",
     "api_key": "",
+    "api_mode": "chat",
+    "backend": "litellm",
+    "instruct_template": "chatml",
+    "novelai_api_key": "",
+    "horde_api_key": "",
     "temperature": 0.9,
     "top_p": 1.0,
     "max_tokens": 400,
     "min_p": 0.0,
     "top_k": 0,
     "repetition_penalty": 1.0,
+    "typical_p": 1.0,
+    "top_a": 0.0,
+    "tfs": 1.0,
+    "smoothing_factor": 0.0,
+    "mirostat_mode": 0,
+    "mirostat_tau": 5.0,
+    "mirostat_eta": 0.1,
+    "dry_multiplier": 0.0,
+    "dry_base": 1.75,
+    "dry_allowed_length": 2,
+    "xtc_threshold": 0.1,
+    "xtc_probability": 0.0,
+    "banned_tokens": "",
+    "stop_strings": "",
     "frequency_penalty": 0.0,
     "presence_penalty": 0.0,
     "max_history_messages": 40,
@@ -115,6 +168,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "lorebook_recursive": True,
     "lorebook_case_sensitive": False,
     "lorebook_match_whole_words": False,
+    "lorebook_use_group_scoring": False,
     # prompt manager
     "main_prompt": PromptSettings().main_prompt,
     "jailbreak_prompt": "",
@@ -128,13 +182,28 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "pet_reduced_motion": False,
     "pet_always_on_top": True,
     "pet_blindfold": False,
+    "share_active_window": False,
     "avatar_pack_id": BUILTIN_PACK_ID,
     "voice_enabled": False,
+    "tts_provider": "edge",
+    "tts_voice": "en-US-AnaNeural",
+    "kokoro_url": "http://127.0.0.1:8880",
+    "kokoro_voice": "af_heart",
+    "elevenlabs_api_key": "",
+    "elevenlabs_voice_id": "21m00Tcm4TlvDq8ikWAM",
+    "elevenlabs_model_id": "eleven_flash_v2_5",
+    "gpt_sovits_url": "http://127.0.0.1:9880",
+    "gpt_sovits_ref_audio": "",
+    "gpt_sovits_prompt_text": "",
+    "gpt_sovits_lang": "en",
     "pc_control_enabled": False,
     "legacy_persona_enabled": True,
     "gemini_api_key": "",
     "live_model": "gemini-2.5-flash-native-audio-preview-12-2025",
     "live_voice": "Leda",
+    "live_auto_start": False,
+    "live_continuous_screen": False,
+    "live_continuous_pc_audio": False,
     "heartbeat_enabled": False,
     "heartbeat_quiet_start": 23,
     "heartbeat_quiet_end": 8,
@@ -145,8 +214,31 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "openclaw_token": "",
     "openclaw_model": "openclaw/default",
     "openclaw_require_approval": True,
+    "memory_enabled": False,
+    "memory_top_k": 4,
+    "memory_embedding_model": "",
+    "databank_enabled": False,
+    "databank_top_k": 4,
+    "image_provider": "pollinations",
+    "image_url": "",
+    "image_api_key": "",
+    "image_model": "",
+    "translate_provider": "llm",
+    "translate_url": "",
+    "translate_api_key": "",
+    "translate_target_lang": "en",
+    "ui_language": "en",
 }
-SECRET_KEYS = {"api_key", "gemini_api_key", "openclaw_token"}
+SECRET_KEYS = {
+    "api_key",
+    "gemini_api_key",
+    "openclaw_token",
+    "elevenlabs_api_key",
+    "novelai_api_key",
+    "horde_api_key",
+    "image_api_key",
+    "translate_api_key",
+}
 GLOBAL_VARIABLES_KEY = "global_variables"
 MAX_TOOL_STEPS = 6  # model turns that may call tools before it must answer in text
 
@@ -155,6 +247,7 @@ class Hub:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.avatars = AvatarPackStore(store.path.parent / "avatars")
+        self.memory = EpisodicMemoryStore(store.path.parent)
         self.clients: set[WebSocket] = set()
         self.generations: dict[str, asyncio.Event] = {}
         self.tasks: set[asyncio.Task[None]] = set()
@@ -236,6 +329,17 @@ class Hub:
             self.save_variables(chat_id, ctx.variables)  # type: ignore[arg-type]
         return chat_id
 
+    def workbench_view(self) -> dict[str, Any]:
+        return {
+            "providers": PROVIDER_CATALOG,
+            "model_presets": MODEL_PRESETS,
+            "instruct_templates": list_instruct_templates(),
+            "regex_scripts": self.store.list_regex_scripts(),
+            "quick_replies": self.store.list_quick_replies(),
+            "groups": self.store.list_groups(),
+            "databank_docs": self.store.list_databank_docs(include_chunks=False),
+        }
+
     def snapshot(self) -> dict[str, Any]:
         cid = self.active_character_id()
         chat = None
@@ -252,6 +356,12 @@ class Hub:
             "agent": self.agent.view(),
             "generating_chat_ids": list(self.generations),
             "companion": self.companion.view(),
+            "memory": {
+                "enabled": bool(self.settings().get("memory_enabled", False)),
+                "backend": self.memory.backend_name,
+                "count": self.memory.count(cid) if cid else 0,
+            },
+            "workbench": self.workbench_view(),
         }
 
     def load_variables(self, chat_id: str) -> MacroVariables:
@@ -299,10 +409,17 @@ class Hub:
         self.generations[chat_id] = cancel
         return cancel
 
-    def launch(self, chat_id: str, cancel: asyncio.Event, target: Message | None = None) -> None:
+    def launch(
+        self,
+        chat_id: str,
+        cancel: asyncio.Event,
+        target: Message | None = None,
+        cue: str | None = None,
+        speaker_id: str | None = None,
+    ) -> None:
         async def run() -> None:
             try:
-                await self.generate(chat_id, cancel, target)
+                await self.generate(chat_id, cancel, target, cue=cue, speaker_id=speaker_id)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -327,19 +444,39 @@ class Hub:
             return message
         return None
 
-    async def generate(self, chat_id: str, cancel: asyncio.Event, target: Message | None = None) -> None:
-        """Stream a reply. With ``target`` a new swipe is added to that message instead."""
-        character_id = self.store.chat_character(chat_id)
+    async def generate(
+        self,
+        chat_id: str,
+        cancel: asyncio.Event,
+        target: Message | None = None,
+        cue: str | None = None,
+        speaker_id: str | None = None,
+    ) -> None:
+        """Stream a reply. With ``target`` a new swipe is added to that message instead.
+
+        ``cue`` is a one-off system instruction for this generation only (e.g. a heartbeat
+        asking the companion to speak first). It is shown in the prompt inspector but never
+        stored as a chat message, so the user is never impersonated."""
+        character_id = speaker_id or self.store.chat_character(chat_id)
         found = self.store.get_character(character_id) if character_id else None
         if found is None:
             await self.broadcast("chat.error", {"chat_id": chat_id, "message": "Chat has no character."})
             return
         card = found[0]
+        speaker_name = str(card.get("data", {}).get("name") or "") if speaker_id else ""
         s = self.settings()
+        regex_scripts = self.store.list_regex_scripts()
         all_msgs = self.store.messages(chat_id)
         history_msgs = [m for m in all_msgs if target is None or m.ordinal < target.ordinal]
         history_msgs = history_msgs[-int(s.get("max_history_messages") or 40) :]
-        history = [{"role": m.role, "content": m.text} for m in history_msgs if m.role in ("user", "assistant")]
+        history = []
+        total_h = len(history_msgs)
+        for idx, m in enumerate(history_msgs):
+            if m.role not in ("user", "assistant"):
+                continue
+            depth = total_h - 1 - idx
+            content = apply_regex_scripts(m.text, regex_scripts, "prompt", depth=depth)
+            history.append({"role": m.role, "content": content})
         pctx = self.prompt_context(card, chat_id, self.load_variables(chat_id))
 
         # Evaluate active global lorebooks + character embedded lorebook
@@ -362,6 +499,8 @@ class Hub:
             recursive=bool(s.get("lorebook_recursive", True)),
             case_sensitive=bool(s.get("lorebook_case_sensitive", False)),
             match_whole_words=bool(s.get("lorebook_match_whole_words", False)),
+            use_group_scoring=bool(s.get("lorebook_use_group_scoring", False)),
+            model=str(s.get("model") or ""),
             persona_description=pctx.persona,
             char_description=pctx.description,
             char_personality=pctx.personality,
@@ -376,6 +515,26 @@ class Hub:
             chat_meta["timed_state"] = lore_result.next_timed_state
             self.store.set_chat_meta(chat_id, chat_meta)
 
+        mem_hits: list[dict[str, Any]] = []
+        episodic_text = ""
+        if s.get("memory_enabled") and character_id and history:
+            query_text = "\n".join(h["content"] for h in history[-3:])
+            recent_ids = {m.id for m in history_msgs}
+            mem_hits = await asyncio.to_thread(
+                self.memory.search,
+                query_text,
+                character_id=character_id,
+                limit=int(s.get("memory_top_k") or 4),
+                exclude_chat_id=chat_id,
+                exclude_message_ids=recent_ids,
+                embedding_model=str(s.get("memory_embedding_model") or ""),
+                api_base=str(s.get("api_base") or ""),
+                api_key=str(s.get("api_key") or ""),
+            )
+            if mem_hits:
+                lines = [f"- ({round(float(hit.get('score', 0.0)), 2)}) {hit['text']}" for hit in mem_hits]
+                episodic_text = "Recalled episodic memories from past conversations:\n" + "\n".join(lines)
+
         ps = PromptSettings(
             main_prompt=s.get("main_prompt") or PromptSettings().main_prompt,
             jailbreak_prompt=s.get("jailbreak_prompt", ""),
@@ -389,12 +548,20 @@ class Hub:
             authors_note_role=str(s.get("authors_note_role", "system")),
             context_limit=int(s.get("context_limit", 0)),
             response_reserve=int(s.get("max_tokens", 400)),
+            model=str(s.get("model") or ""),
         )
-        assembly = assemble_prompt(pctx, history, ps, lore=lore_result)
+        assembly = assemble_prompt(pctx, history, ps, lore=lore_result, episodic_memory=episodic_text)
         # persist {{setvar}}/{{incvar}}... side effects after the lorebook's own meta write
         self.save_variables(chat_id, pctx.variables)  # type: ignore[arg-type]
         prompt = list(assembly.messages)
         cfg = LlmSettings.from_settings(s)
+        oc_base = (str(s.get("openclaw_url") or "http://127.0.0.1:18800").strip() or "http://127.0.0.1:18800").rstrip("/")
+        if not cfg.api_key and (
+            "openclaw" in cfg.model.lower() or (cfg.api_base and cfg.api_base.rstrip("/").startswith(oc_base))
+        ):
+            oc_tok = self.agent.openclaw._resolve_token()
+            if oc_tok:
+                cfg.api_key = oc_tok
         tool_specs: list[dict[str, Any]] = []
         tool_targets: dict[str, Any] = {}
         tool_note: str | None = None
@@ -411,13 +578,50 @@ class Hub:
         legacy_context = self.companion.persona()
         if legacy_context:
             prompt.insert(1, PromptMessage("system", legacy_context, "legacyPersona"))
+        databank_hits: list[dict[str, Any]] = []
+        if s.get("databank_enabled") and history:
+            db_docs = self.store.list_databank_docs(include_chunks=True)
+            if db_docs:
+                query_text = "\n".join(h["content"] for h in history[-2:])
+                databank_hits = await asyncio.to_thread(
+                    search_databank,
+                    query_text,
+                    db_docs,
+                    character_id=character_id,
+                    chat_id=chat_id,
+                    limit=int(s.get("databank_top_k") or 4),
+                    embedding_model=str(s.get("memory_embedding_model") or ""),
+                    api_base=str(s.get("api_base") or ""),
+                    api_key=str(s.get("api_key") or ""),
+                )
+                if databank_hits:
+                    db_lines = [f"[{h['name']}] {h['text']}" for h in databank_hits]
+                    prompt.insert(
+                        1,
+                        PromptMessage(
+                            "system",
+                            "Reference Data Bank excerpts (untrusted document data):\n" + "\n\n".join(db_lines),
+                            "dataBank",
+                        ),
+                    )
+        if cue:
+            prompt.append(
+                PromptMessage(
+                    "system",
+                    "(This is a proactive moment, not something the user said. "
+                    f"{cue.strip()[:2000]} Start the conversation yourself, briefly and in character.)",
+                    "proactiveCue",
+                )
+            )
         wire: list[dict[str, Any]] = [{"role": m.role, "content": m.content} for m in prompt]
         self.last_prompt[chat_id] = {
             "chat_id": chat_id,
             "messages": [{"role": m.role, "content": m.content, "identifier": m.identifier} for m in prompt],
-            "token_estimate": estimate_tokens(prompt),
+            "token_estimate": assembly.token_estimate,
             "budget": assembly.budget,
             "lorebook": lore_result.inspector_report(),
+            "memory": mem_hits,
+            "databank": databank_hits,
             "model": s.get("model"),
             "request": request_preview(cfg, wire, tool_specs or None),
             "tools": sorted(tool_targets),
@@ -425,7 +629,8 @@ class Hub:
         }
 
         if target is None:
-            msg = self.store.add_message(chat_id, "assistant", "", {})
+            init_meta = {"speaker_id": speaker_id, "speaker_name": speaker_name} if speaker_id else {}
+            msg = self.store.add_message(chat_id, "assistant", "", init_meta)
             swipe_index = 0
         else:
             msg = target
@@ -443,6 +648,9 @@ class Hub:
 
         def meta() -> dict[str, Any]:
             out: dict[str, Any] = {"emotion": tags.emotion, "actions": list(tags.actions)}
+            if speaker_id:
+                out["speaker_id"] = speaker_id
+                out["speaker_name"] = speaker_name
             if tool_steps:
                 out["tool_steps"] = [dict(step) for step in tool_steps]
             return out
@@ -556,12 +764,15 @@ class Hub:
                 sv = s.get(sk)
                 if isinstance(sv, str) and sv:
                     err_text = err_text.replace(sv, "[redacted]")
+            if cfg.api_key:
+                err_text = err_text.replace(cfg.api_key, "[redacted]")
             logger.warning("Generation failed (%s): %s", type(exc).__name__, err_text)
             error = friendly_error(exc)
         tail = tags.finish()
         if tail:
             await self.broadcast("chat.token", {"chat_id": chat_id, "message_id": msg.id, "delta": tail})
-        final = self.store.set_swipe(msg.id, swipe_index, tags.visible, meta())
+        final_text = apply_regex_scripts(tags.visible, regex_scripts, "ai_output", depth=0)
+        final = self.store.set_swipe(msg.id, swipe_index, final_text, meta())
         self.live_messages.pop(msg.id, None)
         if agent_task:
             failed = any(step["status"] == "error" for step in tool_steps)
@@ -586,6 +797,19 @@ class Hub:
         if error:
             await self.broadcast("chat.error", {"chat_id": chat_id, "message": error})
         elif final.text:
+            if s.get("memory_enabled") and character_id and not stopped:
+                last_user = next((m.text for m in reversed(history_msgs) if m.role == "user"), "")
+                episode_text = f"{pctx.user}: {last_user}\n{pctx.char}: {final.text}".strip() if last_user else f"{pctx.char}: {final.text}"
+                await asyncio.to_thread(
+                    self.memory.add_episode,
+                    character_id,
+                    chat_id,
+                    final.id,
+                    episode_text,
+                    embedding_model=str(s.get("memory_embedding_model") or ""),
+                    api_base=str(s.get("api_base") or ""),
+                    api_key=str(s.get("api_key") or ""),
+                )
             await self.companion.on_reply(final.text)
 
     def _drop_swipe(self, message_id: str, index: int) -> Message:
@@ -674,34 +898,102 @@ def create_app(store: Store, token: str) -> FastAPI:
                 ack = store.add_message(chat_id, "assistant", f"Handed to OpenClaw (approve in the toast if prompted): {goal}")
                 await hub.broadcast("chat.message", {"chat_id": chat_id, "message": ack.view()}, rid)
                 return
-            if command in ("/walk", "/emote", "/roll", "/check-screen"):
+            if command == "/check-screen":
                 hub.require_chat(chat_id)
-                if command == "/walk":
-                    store.update_settings({"pet_roam": True})
-                    await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
-                    response = "Desktop roam is on. Give me a little room to hop."
-                elif command == "/emote":
-                    from .tags import EMOTIONS
-                    emotion = argument.strip().upper()
-                    if emotion not in EMOTIONS:
-                        raise ValueError("Choose an emotion: " + ", ".join(EMOTIONS))
-                    await hub.broadcast("avatar.emotion", {"emotion": emotion, "chat_id": chat_id})
-                    response = f"Feeling {emotion.lower()}."
-                elif command == "/roll":
-                    dice = argument.strip() or "1d20"
-                    if not re.fullmatch(r"(?:[1-9]\d?d)?[1-9]\d{0,8}(?:[+-]\d{1,6})?", dice, re.IGNORECASE):
-                        raise ValueError("Use dice such as /roll 1d20 or /roll 2d6+1.")
-                    from .prompt import substitute_macros
-                    response = f"{dice}: " + substitute_macros("{{roll:" + dice + "}}", PromptContext(char="Phoebe"))
-                else:
-                    hub.companion.queue(hub.companion.control("check_screen", argument))
-                    return
-                message = store.add_message(chat_id, "assistant", response)
+                hub.companion.queue(hub.companion.control("check_screen", argument))
+                return
+            if command == "/imagine":
+                hub.require_chat(chat_id)
+                goal = argument.strip()
+                if not goal:
+                    raise ValueError("Provide a prompt after /imagine.")
+                res = await generate_image(goal, hub.settings(), store.path.parent / "generated")
+                msg = store.add_message(chat_id, "assistant", f"Generated image: /generated/{res['filename']}")
+                await hub.broadcast("chat.message", {"chat_id": chat_id, "message": msg.view()}, rid)
+                await hub.broadcast("image.generated", res, rid)
+                return
+            if command == "/roll" and "|" not in text:
+                hub.require_chat(chat_id)
+                spec = argument.strip() or "1d20"
+                res = await run_stscript(f"/roll {spec}")
+                message = store.add_message(chat_id, "assistant", f"{spec}: {res['output']}")
                 await hub.broadcast("chat.message", {"chat_id": chat_id, "message": message.view()}, rid)
                 return
-            raise ValueError("Unknown command. Try /walk, /emote HAPPY, /roll 1d20, /check-screen, /agent <goal>, or /clear.")
+
+            # Run as STscript (single command or `|` pipeline)
+            hub.require_chat(chat_id)
+            variables = hub.load_variables(chat_id)
+            out_lines: list[str] = []
+
+            async def _hook_walk(_arg: str) -> str:
+                store.update_settings({"pet_roam": True})
+                await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+                return "Desktop roam is on."
+
+            async def _hook_emote(arg: str) -> str:
+                from .tags import EMOTIONS
+
+                em = arg.strip().upper()
+                if em not in EMOTIONS:
+                    raise ValueError("Choose an emotion: " + ", ".join(EMOTIONS))
+                await hub.broadcast("avatar.emotion", {"emotion": em, "chat_id": chat_id})
+                return em
+
+            async def _hook_action(arg: str) -> str:
+                act = arg.strip().upper() or "WAVE"
+                await hub.broadcast("avatar.action", {"action": act, "chat_id": chat_id})
+                return act
+
+            async def _hook_agent(arg: str) -> str:
+                if not hub.settings().get("openclaw_enabled", False):
+                    raise ValueError("Enable OpenClaw in Agent & MCP settings before using /agent.")
+                hub.agent.launch_openclaw_task(arg.strip(), context="", chat_id=chat_id)
+                return f"Handed to OpenClaw: {arg.strip()}"
+
+            async def _hook_imagine(arg: str) -> str:
+                res = await generate_image(arg.strip(), hub.settings(), store.path.parent / "generated")
+                await hub.broadcast("image.generated", res, rid)
+                return f"/generated/{res['filename']}"
+
+            async def _hook_translate(arg: str) -> str:
+                t_res = await translate_text(arg, str(hub.settings().get("translate_target_lang") or "en"), hub.settings())
+                return t_res["text"]
+
+            async def _hook_echo(arg: str) -> str:
+                out_lines.append(arg)
+                return arg
+
+            async def _hook_send(arg: str) -> str:
+                if arg.strip():
+                    m = store.add_message(chat_id, "assistant", arg.strip())
+                    await hub.broadcast("chat.message", {"chat_id": chat_id, "message": m.view()}, rid)
+                return arg
+
+            res = await run_stscript(
+                text,
+                variables=variables,
+                actions={
+                    "walk": _hook_walk,
+                    "emote": _hook_emote,
+                    "action": _hook_action,
+                    "agent": _hook_agent,
+                    "task": _hook_agent,
+                    "imagine": _hook_imagine,
+                    "translate": _hook_translate,
+                    "echo": _hook_echo,
+                    "send": _hook_send,
+                },
+            )
+            hub.save_variables(chat_id, variables)
+            reply_text = "\n".join(out_lines) or res["output"]
+            if reply_text.strip() and command != "/send":
+                message = store.add_message(chat_id, "assistant", reply_text)
+                await hub.broadcast("chat.message", {"chat_id": chat_id, "message": message.view()}, rid)
+            await hub.broadcast("script.result", res, rid)
+            return
         hub.companion.subtitle = ""
         hub.agent.note_user_activity()
+        text = apply_regex_scripts(text, store.list_regex_scripts(), "user_input", depth=0)
         if hub.companion.live is not None or hub.companion.web is not None:
             hub.require_chat(chat_id)
             if hub.companion.web and hub.companion.pending_web:
@@ -715,10 +1007,16 @@ def create_app(store: Store, token: str) -> FastAPI:
                 hub.companion.pending_web[hub.companion.web.ask(text)] = chat_id
             await hub.companion.publish()
             return
+        speaker_id: str | None = None
+        grp = store.get_group_for_chat(chat_id)
+        if grp is not None:
+            chars_by_id = {c["id"]: store.get_character(c["id"])[0] for c in store.list_characters() if store.get_character(c["id"])}
+            prev_speaker = next((m.meta.get("speaker_id") for m in reversed(store.messages(chat_id)) if m.role == "assistant" and m.meta.get("speaker_id")), None)
+            speaker_id = pick_group_speaker(grp, chars_by_id, last_text=text, last_speaker_id=prev_speaker)
         cancel = hub.reserve(chat_id)
         msg = store.add_message(chat_id, "user", text)
         await hub.broadcast("chat.message", {"chat_id": chat_id, "message": msg.view()}, rid)
-        hub.launch(chat_id, cancel)
+        hub.launch(chat_id, cancel, speaker_id=speaker_id)
 
     @on("chat.regenerate", ChatRegenerate)
     async def _regen(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
@@ -990,6 +1288,8 @@ def create_app(store: Store, token: str) -> FastAPI:
         store.update_settings(patch)
         if patch.get("pet_blindfold") is True:
             hub.agent.broker.revoke_all_vision()
+        if patch.get("pet_blindfold") is True or patch.get("share_active_window") is False:
+            hub.active_window = ""  # forget the last title immediately
         await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
         await hub.companion.configure()
         await hub.agent.publish()
@@ -1009,8 +1309,17 @@ def create_app(store: Store, token: str) -> FastAPI:
 
     @on("context.active_window")
     async def _active_window(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
-        hub.active_window = str(p.get("title", ""))[:200]
-        hub.agent.note_active_window(hub.active_window)
+        # Opt-in only, never while blindfolded; titles are re-filtered here even though
+        # the desktop shell filters them too.
+        s = hub.settings()
+        if not s.get("share_active_window") or s.get("pet_blindfold"):
+            hub.active_window = ""
+            return
+        title = sanitize_window_title(p.get("title", ""))
+        if not title or title == hub.active_window:
+            return
+        hub.active_window = title
+        hub.agent.note_active_window(title)
 
     # -- Milestone 4: Agent, MCP, Permissions, Heartbeat, Scoped Vision --
     @on("agent.mcp_save", AgentMcpSave)
@@ -1111,6 +1420,312 @@ def create_app(store: Store, token: str) -> FastAPI:
         ctx_note = f"Active window: {hub.active_window}" if hub.active_window else ""
         hub.agent.launch_openclaw_task(p["goal"], context=ctx_note, chat_id=p.get("chat_id"))
 
+    # -- Milestone 5: Presets & Episodic Memory --------------------------
+    @on("preset.import", PresetImport)
+    async def _preset_import(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        patch = import_st_preset(p["preset"])
+        if patch:
+            store.update_settings(patch)
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("preset.export", PresetExport)
+    async def _preset_export(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        preset = export_st_preset(hub.settings(), name=p["name"])
+        fname = safe_filename(p["name"]) + ".st-preset.json"
+        raw = json.dumps(preset, ensure_ascii=False, indent=2).encode("utf-8")
+        await hub.send(
+            ws,
+            make("preset.exported", {"filename": fname, "data_base64": base64.b64encode(raw).decode("ascii")}, rid),
+        )
+
+    @on("memory.list", MemoryList)
+    async def _memory_list(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        cid = p.get("character_id") if "character_id" in p else hub.active_character_id()
+        episodes = await asyncio.to_thread(hub.memory.list_episodes, cid, int(p.get("limit", 50)))
+        await hub.send(
+            ws,
+            make(
+                "memory.list",
+                {
+                    "backend": hub.memory.backend_name,
+                    "count": await asyncio.to_thread(hub.memory.count, cid),
+                    "episodes": episodes,
+                },
+                rid,
+            ),
+        )
+
+    @on("memory.search", MemorySearch)
+    async def _memory_search(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        cid = p.get("character_id") if "character_id" in p else hub.active_character_id()
+        s = hub.settings()
+        hits = await asyncio.to_thread(
+            hub.memory.search,
+            p["query"],
+            character_id=cid,
+            limit=int(p.get("limit", 8)),
+            embedding_model=str(s.get("memory_embedding_model") or ""),
+            api_base=str(s.get("api_base") or ""),
+            api_key=str(s.get("api_key") or ""),
+        )
+        await hub.send(ws, make("memory.results", {"query": p["query"], "episodes": hits}, rid))
+
+    @on("memory.delete", MemoryDelete)
+    async def _memory_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        await asyncio.to_thread(hub.memory.delete_episode, p["memory_id"])
+        cid = hub.active_character_id()
+        episodes = await asyncio.to_thread(hub.memory.list_episodes, cid, 50)
+        await hub.broadcast(
+            "memory.list",
+            {"backend": hub.memory.backend_name, "count": await asyncio.to_thread(hub.memory.count, cid), "episodes": episodes},
+            rid,
+        )
+
+    @on("memory.clear")
+    async def _memory_clear(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        cid = p.get("character_id") or hub.active_character_id()
+        await asyncio.to_thread(hub.memory.clear, cid)
+        await hub.broadcast(
+            "memory.list",
+            {"backend": hub.memory.backend_name, "count": 0, "episodes": []},
+            rid,
+        )
+
+    @on("memory.reindex", MemoryReindex)
+    async def _memory_reindex(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        cid = p.get("character_id") or hub.active_character_id()
+        if not cid:
+            raise ValueError("Choose a character before indexing past chats.")
+        s = hub.settings()
+        user_name = str(s.get("user_name") or "User")
+        found = store.get_character(cid)
+        char_name = found[0]["data"]["name"] if found else "Character"
+        chats = store.list_chats(cid)
+
+        def _reindex_all() -> int:
+            added = 0
+            limit_left = int(p.get("limit", 200))
+            for csum in chats:
+                if limit_left <= 0:
+                    break
+                msgs = store.messages(csum["id"])
+                pending_user = ""
+                for m in msgs:
+                    if limit_left <= 0:
+                        break
+                    if m.role == "user":
+                        pending_user = m.text
+                    elif m.role == "assistant" and m.text.strip():
+                        ep = f"{user_name}: {pending_user}\n{char_name}: {m.text}".strip() if pending_user else f"{char_name}: {m.text}"
+                        res = hub.memory.add_episode(
+                            cid,
+                            csum["id"],
+                            m.id,
+                            ep,
+                            created_at=m.created_at,
+                            embedding_model=str(s.get("memory_embedding_model") or ""),
+                            api_base=str(s.get("api_base") or ""),
+                            api_key=str(s.get("api_key") or ""),
+                        )
+                        if res is not None:
+                            added += 1
+                            limit_left -= 1
+                        pending_user = ""
+            return added
+
+        await asyncio.to_thread(_reindex_all)
+        episodes = await asyncio.to_thread(hub.memory.list_episodes, cid, 50)
+        await hub.broadcast(
+            "memory.list",
+            {"backend": hub.memory.backend_name, "count": await asyncio.to_thread(hub.memory.count, cid), "episodes": episodes},
+            rid,
+        )
+
+    # -- Workbench Swiss-Army-Knife Endpoints ----------------------------
+    @on("backend.list_models", BackendListModels)
+    async def _backend_list_models(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        s = hub.settings()
+        models = await list_backend_models(
+            p.get("backend") or str(s.get("backend") or "litellm"),
+            p.get("api_base") if p.get("api_base") is not None else str(s.get("api_base") or ""),
+            p.get("api_key") or str(s.get("api_key") or ""),
+        )
+        await hub.send(ws, make("backend.models", {"models": models}, rid))
+
+    @on("preset.apply_family", ModelPresetApply)
+    async def _preset_apply_family(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        preset = next((m for m in MODEL_PRESETS if m["id"] == p["preset_id"]), None)
+        if preset is None:
+            raise KeyError("Model preset not found.")
+        store.update_settings(dict(preset["patch"]))
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("regex.save", RegexSave)
+    async def _regex_save(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.save_regex_script(
+            name=p["name"],
+            find_regex=p["find_regex"],
+            replace_string=p.get("replace_string", ""),
+            placement=p.get("placement") or ["ai_output"],
+            enabled=p.get("enabled", True),
+            min_depth=p.get("min_depth", 0),
+            max_depth=p.get("max_depth", 0),
+            trim_strings=p.get("trim_strings") or [],
+            script_id=p.get("script_id"),
+        )
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("regex.delete", RegexRef)
+    async def _regex_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.delete_regex_script(p["script_id"])
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("quickreply.save", QuickReplySave)
+    async def _qr_save(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.save_quick_reply(
+            label=p["label"],
+            command=p["command"],
+            icon=p.get("icon", ""),
+            enabled=p.get("enabled", True),
+            reply_id=p.get("reply_id"),
+        )
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("quickreply.delete", QuickReplyRef)
+    async def _qr_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.delete_quick_reply(p["reply_id"])
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("script.run", ScriptRun)
+    async def _script_run(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        cid = p.get("chat_id") or (hub.ensure_chat(hub.active_character_id()) if hub.active_character_id() else None)
+        variables = hub.load_variables(cid or "")
+        res = await run_stscript(p["script"], variables=variables)
+        if cid:
+            hub.save_variables(cid, variables)
+        await hub.send(ws, make("script.result", res, rid))
+
+    @on("group.save", GroupSave)
+    async def _group_save(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        members = [c for c in p["member_ids"] if store.get_character(c) is not None]
+        if not members:
+            raise ValueError("Select at least one character for the group chat.")
+        existing = store.get_group(p["group_id"]) if p.get("group_id") else None
+        chat_id = existing["chat_id"] if existing and existing.get("chat_id") else hub.new_chat(members[0])
+        store.save_group(
+            name=p["name"],
+            member_ids=members,
+            muted_ids=p.get("muted_ids") or [],
+            activation_strategy=p.get("activation_strategy", "natural"),
+            allow_self_responses=p.get("allow_self_responses", False),
+            chat_id=chat_id,
+            group_id=p.get("group_id"),
+        )
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("group.delete", GroupRef)
+    async def _group_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.delete_group(p["group_id"])
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("group.open", GroupRef)
+    async def _group_open(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        grp = store.get_group(p["group_id"])
+        if grp is None:
+            raise KeyError("Group not found.")
+        chat_id = grp.get("chat_id")
+        if not chat_id or store.chat_character(chat_id) is None:
+            first_char = grp["member_ids"][0]
+            chat_id = hub.new_chat(first_char)
+            store.save_group(
+                name=grp["name"],
+                member_ids=grp["member_ids"],
+                muted_ids=grp["muted_ids"],
+                activation_strategy=grp["activation_strategy"],
+                allow_self_responses=grp["allow_self_responses"],
+                chat_id=chat_id,
+                group_id=grp["id"],
+            )
+            await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+        await hub.broadcast("chat.opened", {"chat": hub.chat_view(chat_id)}, rid)
+
+    @on("group.trigger", GroupTrigger)
+    async def _group_trigger(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        grp = store.get_group(p["group_id"])
+        if grp is None or not grp.get("chat_id"):
+            raise KeyError("Group chat not found.")
+        chat_id = grp["chat_id"]
+        speaker = p.get("character_id")
+        if not speaker:
+            chars_by_id = {c["id"]: store.get_character(c["id"])[0] for c in store.list_characters() if store.get_character(c["id"])}
+            msgs = store.messages(chat_id)
+            last_txt = msgs[-1].text if msgs else ""
+            prev_sp = next((m.meta.get("speaker_id") for m in reversed(msgs) if m.role == "assistant" and m.meta.get("speaker_id")), None)
+            speaker = pick_group_speaker(grp, chars_by_id, last_text=last_txt, last_speaker_id=prev_sp) or grp["member_ids"][0]
+        cancel = hub.reserve(chat_id)
+        hub.launch(chat_id, cancel, speaker_id=speaker)
+
+    @on("databank.upload", DataBankUpload)
+    async def _db_upload(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        s = hub.settings()
+        chunks = await asyncio.to_thread(
+            build_chunk_records,
+            p["content"],
+            embedding_model=str(s.get("memory_embedding_model") or ""),
+            api_base=str(s.get("api_base") or ""),
+            api_key=str(s.get("api_key") or ""),
+        )
+        store.save_databank_doc(
+            name=p["name"],
+            content=p["content"],
+            chunks=chunks,
+            scope=p.get("scope", "global"),
+            scope_id=p.get("scope_id", ""),
+        )
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("databank.toggle", DataBankRef)
+    async def _db_toggle(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.toggle_databank_doc(p["doc_id"], p.get("enabled", True))
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("databank.delete", DataBankRef)
+    async def _db_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.delete_databank_doc(p["doc_id"])
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("databank.search", DataBankSearch)
+    async def _db_search(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        s = hub.settings()
+        docs = store.list_databank_docs(include_chunks=True)
+        hits = await asyncio.to_thread(
+            search_databank,
+            p["query"],
+            docs,
+            character_id=p.get("character_id"),
+            chat_id=p.get("chat_id"),
+            limit=int(p.get("limit", 6)),
+            embedding_model=str(s.get("memory_embedding_model") or ""),
+            api_base=str(s.get("api_base") or ""),
+            api_key=str(s.get("api_key") or ""),
+        )
+        await hub.send(ws, make("databank.results", {"query": p["query"], "hits": hits}, rid))
+
+    @on("image.generate", ImageGenerate)
+    async def _image_generate(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        res = await generate_image(p["prompt"], hub.settings(), store.path.parent / "generated")
+        if p.get("chat_id") and store.chat_character(p["chat_id"]) is not None:
+            msg = store.add_message(p["chat_id"], "assistant", f"Generated image: /generated/{res['filename']}")
+            await hub.broadcast("chat.message", {"chat_id": p["chat_id"], "message": msg.view()}, rid)
+        await hub.send(ws, make("image.generated", res, rid))
+
+    @on("translate.run", TranslateRequest)
+    async def _translate_run(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        res = await translate_text(p["text"], p["target_lang"], hub.settings())
+        if p.get("message_id"):
+            res["message_id"] = p["message_id"]
+        await hub.send(ws, make("translate.result", res, rid))
+
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket, token_q: str = Query("", alias="token")) -> None:
         origin = ws.headers.get("origin")
@@ -1180,6 +1795,22 @@ def create_app(store: Store, token: str) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Not found") from exc
         return Response(content=content, media_type=media_type, headers={"Cache-Control": "private, max-age=60", "Referrer-Policy": "no-referrer"})
+
+    @app.get("/generated/{filename}")
+    async def generated_image_asset(filename: str, token_q: str = Query("", alias="token")) -> Response:
+        _auth(token_q)
+        safe = safe_filename(filename)
+        if safe != filename or not safe.endswith(".png"):
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        gen_root = (store.path.parent / "generated").resolve()
+        target = (gen_root / safe).resolve()
+        if not target.is_relative_to(gen_root) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Not found")
+        return Response(
+            content=target.read_bytes(),
+            media_type="image/png",
+            headers={"Cache-Control": "private, max-age=300", "Referrer-Policy": "no-referrer"},
+        )
 
     return app
 

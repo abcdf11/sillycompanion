@@ -51,7 +51,16 @@ def main(argv: list[str] | None = None) -> int:
             if secret_store[0] is not None:
                 try:
                     settings = secret_store[0].get_settings({})
-                    for key in ("api_key", "gemini_api_key", "openclaw_token"):
+                    for key in (
+                        "api_key",
+                        "gemini_api_key",
+                        "openclaw_token",
+                        "elevenlabs_api_key",
+                        "novelai_api_key",
+                        "horde_api_key",
+                        "image_api_key",
+                        "translate_api_key",
+                    ):
                         secret = settings.get(key)
                         if isinstance(secret, str) and secret:
                             text = text.replace(secret, "[redacted]")

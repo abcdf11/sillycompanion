@@ -148,12 +148,13 @@ class HeartbeatScheduler:
             if cid:
                 chat_id = self.hub.ensure_chat(cid)
                 prompt = str(trig.get("prompt") or "Say a brief friendly check-in.").strip()
-                msg = self.hub.store.add_message(chat_id, "user", f"[Heartbeat: {trig['name']}] {prompt}")
-                await self.hub.broadcast("chat.message", {"chat_id": chat_id, "message": msg.view()})
-                if chat_id not in self.hub.generations:
+                if chat_id in self.hub.generations:
+                    self.hub.store.update_agent_task(task_id, "skipped", "A reply is already being written")
+                else:
+                    # a one-off cue: the companion speaks first; no user message is created
                     cancel = self.hub.reserve(chat_id)
-                    self.hub.launch(chat_id, cancel)
-                self.hub.store.update_agent_task(task_id, "completed", "Initiated proactive chat")
+                    self.hub.launch(chat_id, cancel, cue=f"Heartbeat '{trig['name']}': {prompt}")
+                    self.hub.store.update_agent_task(task_id, "completed", "Initiated proactive chat")
             else:
                 self.hub.store.update_agent_task(task_id, "skipped", "No active character")
         else:

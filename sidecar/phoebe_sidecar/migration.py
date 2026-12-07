@@ -21,6 +21,14 @@ def migrate_legacy(store: Store, data_dir: Path) -> None:
         pass
     source = os.environ.get("PHOEBE_LEGACY_ROOT")
     if source:
+        oc_tok_file = Path(source) / ".openclaw_token"
+        try:
+            if oc_tok_file.is_file() and not store.get_settings({}).get("openclaw_token"):
+                tok = oc_tok_file.read_text(encoding="utf-8").strip()
+                if tok:
+                    patch["openclaw_token"] = tok
+        except OSError:
+            pass
         brain = (Path(source) / "brain").resolve()
         if brain.is_dir():
             for original in brain.rglob("*.md"):

@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any, Callable, TYPE_CHECKING
 
 from .macro_vars import MacroVariables, evaluate_variable_macro, pick
+from .tokenizer import count_message_tokens, tokenizer_name
 
 if TYPE_CHECKING:
     from .lorebook import LoreResult
@@ -105,6 +106,7 @@ class PromptSettings:
     authors_note_role: str = "system"
     context_limit: int = 0
     response_reserve: int = 400
+    model: str = ""
 
 
 @dataclass
@@ -298,8 +300,8 @@ def _join_nonempty(*parts: str) -> str:
     return "\n".join(p.strip() for p in parts if p and p.strip())
 
 
-def _msg_tokens(msg: PromptMessage) -> int:
-    return len(msg.content) // 4 + 4
+def _msg_tokens(msg: PromptMessage, model: str = "") -> int:
+    return count_message_tokens(msg.role, msg.content, model)
 
 
 def _build_chat_history_block(
@@ -368,6 +370,7 @@ def assemble_prompt(
     world_info_before: str = "",
     world_info_after: str = "",
     lore: "LoreResult | None" = None,
+    episodic_memory: str = "",
 ) -> PromptAssembly:
     """Assemble prompt messages with reorderable blocks, lorebook slots, Author's Note, and token budgeting."""
     s = settings or PromptSettings()
@@ -467,21 +470,31 @@ def assemble_prompt(
 
     def _assemble_with_turns(turns: list[PromptMessage]) -> list[PromptMessage]:
         out: list[PromptMessage] = []
+        mem_injected = False
+        mem_text = (episodic_memory or "").strip()
         for b in block_specs:
             if b.get("enabled", True) is False:
                 continue
             ident = str(b.get("identifier") or b.get("id") or "custom")
             if ident == "chatHistory":
+                if mem_text and not mem_injected:
+                    out.append(PromptMessage("system", mem_text, "episodicMemory"))
+                    mem_injected = True
                 base = [PromptMessage("system", sub(s.new_chat_prompt), "chatHistory")] + turns
                 for m in _insert_depth_injections(base, ctx, s, sub, lore):
                     if m.content.strip():
                         out.append(m)
             else:
                 out.extend(_emit_non_history(b))
+                if mem_text and not mem_injected and ident in ("worldInfoBefore", "main"):
+                    out.append(PromptMessage("system", mem_text, "episodicMemory"))
+                    mem_injected = True
+        if mem_text and not mem_injected:
+            out.insert(0, PromptMessage("system", mem_text, "episodicMemory"))
         return out
 
     assembled = _assemble_with_turns(kept_turns)
-    total_est = estimate_tokens(assembled)
+    total_est = estimate_tokens(assembled, s.model)
 
     available_budget = 0
     if s.context_limit > 0 and chat_enabled:
@@ -490,9 +503,9 @@ def assemble_prompt(
             kept_turns.pop(0)
             pruned_count += 1
             assembled = _assemble_with_turns(kept_turns)
-            total_est = estimate_tokens(assembled)
+            total_est = estimate_tokens(assembled, s.model)
 
-    history_tokens = sum(_msg_tokens(m) for m in kept_turns if m.content.strip())
+    history_tokens = sum(_msg_tokens(m, s.model) for m in kept_turns if m.content.strip())
     fixed_tokens = max(0, total_est - history_tokens)
     budget = {
         "context_limit": int(s.context_limit),
@@ -502,6 +515,7 @@ def assemble_prompt(
         "history_tokens": history_tokens,
         "total_estimate": total_est,
         "pruned_messages": pruned_count,
+        "tokenizer": tokenizer_name(s.model),
     }
     return PromptAssembly(messages=assembled, token_estimate=total_est, budget=budget)
 
@@ -518,9 +532,9 @@ def build_messages(
     return assemble_prompt(ctx, history, settings, world_info_before, world_info_after, lore=lore).messages
 
 
-def estimate_tokens(messages: list[PromptMessage]) -> int:
-    """Cheap token estimate (~4 chars/token + per-message overhead) for the inspector."""
-    return sum(_msg_tokens(m) for m in messages)
+def estimate_tokens(messages: list[PromptMessage], model: str = "") -> int:
+    """Count prompt tokens via tiktoken (with ~4 chars/token fallback if unavailable)."""
+    return sum(_msg_tokens(m, model) for m in messages)
 
 
 __all__ = [

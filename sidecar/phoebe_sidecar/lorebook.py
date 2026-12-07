@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
 
+from .tokenizer import count_tokens
+
 
 class Logic(IntEnum):
     AND_ANY = 0
@@ -64,10 +66,10 @@ _MAX_REGEX_LEN = 500
 _MAX_SCAN_CHARS = 50_000
 
 
-def _estimate_tokens(text: str) -> int:
+def _estimate_tokens(text: str, model: str = "") -> int:
     if not text:
         return 0
-    return max(1, len(text) // 4 + 4)
+    return count_tokens(text, model)
 
 
 def _to_bool_or_none(value: Any) -> bool | None:
@@ -149,6 +151,10 @@ class LoreEntry:
     match_char_depth_prompt: bool = False
     match_scenario: bool = False
     match_creator_notes: bool = False
+    group: str = ""
+    group_override: bool = False
+    group_weight: int = 100
+    use_group_scoring: bool | None = None
 
     @property
     def key_id(self) -> str:
@@ -166,6 +172,8 @@ class ScanContext:
     max_recursion_steps: int = 5
     case_sensitive: bool = False
     match_whole_words: bool = False
+    use_group_scoring: bool = False
+    model: str = ""
     persona_description: str = ""
     char_description: str = ""
     char_personality: str = ""
@@ -331,6 +339,10 @@ def normalize_book_entries(book: dict[str, Any] | None, world_name: str = "") ->
                 ),
                 match_scenario=bool(raw.get("matchScenario", ext.get("match_scenario", False))),
                 match_creator_notes=bool(raw.get("matchCreatorNotes", ext.get("match_creator_notes", False))),
+                group=str(raw.get("group") or ext.get("group") or "").strip(),
+                group_override=bool(raw.get("groupOverride", ext.get("group_override", False))),
+                group_weight=max(1, _to_int(raw.get("groupWeight", ext.get("group_weight", 100)), 100)),
+                use_group_scoring=_to_bool_or_none(raw.get("useGroupScoring", ext.get("use_group_scoring"))),
             )
         )
     return out
@@ -405,33 +417,75 @@ def _secondary_matches(
     entry: LoreEntry,
     haystack: str,
     ctx: ScanContext,
-) -> tuple[bool, str | None]:
+) -> tuple[bool, int, str | None]:
     sec_keys = [k for k in entry.secondary_keys if k]
     if not entry.selective or not sec_keys:
-        return True, None
+        return True, 0, None
 
     logic = entry.selective_logic
     any_match = False
     all_match = True
+    sec_hits = 0
     for raw_k in sec_keys:
         k = ctx.macro_sub(raw_k) if ctx.macro_sub else raw_k
         matched, err = _match_key(haystack, k.strip(), entry, ctx)
         if err:
-            return False, err
+            return False, 0, err
         if matched:
             any_match = True
-            if logic == Logic.AND_ANY:
-                return True, None
+            sec_hits += 1
         else:
             all_match = False
-            if logic == Logic.NOT_ALL:
-                return True, None
 
+    if logic == Logic.AND_ANY:
+        return any_match, sec_hits, None
+    if logic == Logic.NOT_ALL:
+        return (not all_match), sec_hits, None
     if logic == Logic.NOT_ANY:
-        return (not any_match), None
+        return (not any_match), sec_hits, None
     if logic == Logic.AND_ALL:
-        return all_match, None
-    return False, None
+        return all_match, sec_hits, None
+    return False, 0, None
+
+
+def _entry_groups(entry: LoreEntry) -> list[str]:
+    if not entry.group:
+        return []
+    return [g.strip() for g in re.split(r"[,;\s]+", entry.group) if g.strip()]
+
+
+def _pick_group_winner(
+    members: list[tuple[int, LoreEntry, bool, str, str, int]],
+    ctx: ScanContext,
+) -> tuple[int, LoreEntry, bool, str, str, int]:
+    """Select one winner among competing entries sharing an inclusion group."""
+    sticky_or_const = [m for m in members if m[2] or m[1].constant]
+    if sticky_or_const:
+        sticky_or_const.sort(key=lambda m: (-int(m[2]), -m[1].order, m[0]))
+        return sticky_or_const[0]
+
+    overrides = [m for m in members if m[1].group_override]
+    if overrides:
+        overrides.sort(key=lambda m: (-m[1].order, -m[1].group_weight, m[0]))
+        return overrides[0]
+
+    use_scoring = any(
+        (m[1].use_group_scoring if m[1].use_group_scoring is not None else ctx.use_group_scoring)
+        for m in members
+    )
+    if use_scoring:
+        scored = sorted(members, key=lambda m: (-m[5], -m[1].group_weight, -m[1].order, m[0]))
+        return scored[0]
+
+    weights = [max(1, m[1].group_weight) for m in members]
+    total_w = sum(weights)
+    roll = ctx.rng.random() * total_w
+    acc = 0.0
+    for item, w in zip(members, weights):
+        acc += w
+        if roll <= acc:
+            return item
+    return members[-1]
 
 
 def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult:
@@ -455,6 +509,7 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
 
     activated_entries: list[tuple[LoreEntry, bool, str]] = []  # (entry, is_sticky, reason)
     activated_ids: set[str] = set()
+    activated_groups: set[str] = set()
     rejected_map: dict[str, EntryDecision] = {}
 
     used_tokens = 0
@@ -469,9 +524,15 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
         ):
             break
 
-        candidates: list[tuple[int, LoreEntry, bool, str, str]] = []
+        candidates: list[tuple[int, LoreEntry, bool, str, str, int]] = []
         for orig_idx, entry in sorted_entries:
             if entry.key_id in activated_ids:
+                continue
+            entry_groups = _entry_groups(entry)
+            if entry_groups and any(g in activated_groups for g in entry_groups):
+                rejected_map[entry.key_id] = EntryDecision(
+                    entry.uid, entry.world, entry.comment, entry.position.name, entry.order, 0, False, "inclusion_group"
+                )
                 continue
             if not entry.enabled:
                 rejected_map.setdefault(
@@ -500,10 +561,10 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
                 continue
 
             if entry.constant:
-                candidates.append((orig_idx, entry, sticky, "constant", ""))
+                candidates.append((orig_idx, entry, sticky, "constant", "", 100))
                 continue
             if sticky:
-                candidates.append((orig_idx, entry, True, "sticky", ""))
+                candidates.append((orig_idx, entry, True, "sticky", "", 100))
                 continue
 
             keys = [k for k in entry.keys if k]
@@ -512,6 +573,7 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
 
             haystack = _build_scan_text(entry, ctx, recursion_buffer)
             matched_primary = ""
+            primary_hits = 0
             key_error: str | None = None
             for raw_k in keys:
                 k = ctx.macro_sub(raw_k) if ctx.macro_sub else raw_k
@@ -520,8 +582,9 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
                     key_error = err
                     break
                 if ok:
-                    matched_primary = raw_k
-                    break
+                    if not matched_primary:
+                        matched_primary = raw_k
+                    primary_hits += 1
 
             if key_error:
                 rejected_map[entry.key_id] = EntryDecision(
@@ -531,7 +594,7 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
             if not matched_primary:
                 continue
 
-            sec_ok, sec_err = _secondary_matches(entry, haystack, ctx)
+            sec_ok, sec_hits, sec_err = _secondary_matches(entry, haystack, ctx)
             if sec_err:
                 rejected_map[entry.key_id] = EntryDecision(
                     entry.uid, entry.world, entry.comment, entry.position.name, entry.order, 0, False, sec_err
@@ -543,19 +606,55 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
                 )
                 continue
 
-            candidates.append((orig_idx, entry, False, "keyword", matched_primary))
+            candidates.append((orig_idx, entry, False, "keyword", matched_primary, primary_hits + sec_hits))
 
         if not candidates:
             break
 
+        # Probability rolls occur before inclusion-group competition unless sticky/constant
+        rolled_candidates: list[tuple[int, LoreEntry, bool, str, str, int]] = []
+        for item in candidates:
+            _, entry, sticky, reason, matched_key, _score = item
+            if entry.use_probability and entry.probability < 100.0 and not sticky:
+                roll = ctx.rng.random() * 100.0
+                if roll > entry.probability:
+                    rejected_map[entry.key_id] = EntryDecision(
+                        entry.uid, entry.world, entry.comment, entry.position.name, entry.order, 0, False, "probability", matched_key
+                    )
+                    continue
+            rolled_candidates.append(item)
+
+        if not rolled_candidates:
+            break
+
+        # Inclusion groups: among competing active candidates sharing a group token, pick one winner
+        grouped: dict[str, list[tuple[int, LoreEntry, bool, str, str, int]]] = {}
+        for item in rolled_candidates:
+            for g in _entry_groups(item[1]):
+                grouped.setdefault(g, []).append(item)
+
+        group_losers: set[str] = set()
+        for g, members in grouped.items():
+            eligible = [m for m in members if m[1].key_id not in group_losers]
+            if len(eligible) <= 1:
+                continue
+            winner = _pick_group_winner(eligible, ctx)
+            for m in eligible:
+                if m[1].key_id != winner[1].key_id:
+                    group_losers.add(m[1].key_id)
+                    rejected_map[m[1].key_id] = EntryDecision(
+                        m[1].uid, m[1].world, m[1].comment, m[1].position.name, m[1].order, 0, False, "inclusion_group", m[4]
+                    )
+
+        filtered_candidates = [c for c in rolled_candidates if c[1].key_id not in group_losers]
         # Sticky entries always come before non-sticky entries, then order descending
-        candidates.sort(key=lambda item: (-int(item[2]), -item[1].order, item[0]))
-        ignores_budget_remaining = sum(1 for _, e, _, _, _ in candidates if e.ignore_budget)
+        filtered_candidates.sort(key=lambda item: (-int(item[2]), -item[1].order, item[0]))
+        ignores_budget_remaining = sum(1 for _, e, _, _, _, _ in filtered_candidates if e.ignore_budget)
 
         newly_activated_for_recursion: list[str] = []
         any_progress = False
 
-        for _, entry, sticky, reason, matched_key in candidates:
+        for _, entry, sticky, reason, matched_key, _score in filtered_candidates:
             if entry.ignore_budget:
                 ignores_budget_remaining -= 1
             if budget_overflowed and not entry.ignore_budget:
@@ -566,16 +665,8 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
                     break
                 continue
 
-            if entry.use_probability and entry.probability < 100.0 and not sticky:
-                roll = ctx.rng.random() * 100.0
-                if roll > entry.probability:
-                    rejected_map[entry.key_id] = EntryDecision(
-                        entry.uid, entry.world, entry.comment, entry.position.name, entry.order, 0, False, "probability", matched_key
-                    )
-                    continue
-
             content = ctx.macro_sub(entry.content) if ctx.macro_sub else entry.content
-            toks = _estimate_tokens(content)
+            toks = _estimate_tokens(content, ctx.model)
 
             # SillyTavern uses >= for exact budget boundary
             if ctx.budget_tokens > 0 and not entry.ignore_budget and (used_tokens + toks) >= ctx.budget_tokens:
@@ -587,6 +678,8 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
 
             used_tokens += toks
             activated_ids.add(entry.key_id)
+            for g in _entry_groups(entry):
+                activated_groups.add(g)
             rejected_map.pop(entry.key_id, None)
             activated_entries.append((entry, sticky, reason))
             any_progress = True
@@ -614,7 +707,7 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
 
     for entry, _sticky, reason in activated_entries:
         content = ctx.macro_sub(entry.content) if ctx.macro_sub else entry.content
-        toks = _estimate_tokens(content)
+        toks = _estimate_tokens(content, ctx.model)
         activated_decisions.append(
             EntryDecision(
                 uid=entry.uid,

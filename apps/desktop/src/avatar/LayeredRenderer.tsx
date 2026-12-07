@@ -172,7 +172,14 @@ export function LayeredRenderer({
         );
         if (blindfold) head('blindfold');
         head(`eyebrows_${mood}`);
-        head(amp > 0.36 ? 'mouth_open' : amp > 0.08 ? 'mouth_half' : `mouth_closed_${mood}`);
+        const viseme = speaking ? (input.viseme ?? (amp > 0.36 ? 'aa' : amp > 0.08 ? 'ih' : 'sil')) : 'sil';
+        const mouthLayer =
+          viseme === 'aa' || viseme === 'oh' || amp > 0.42
+            ? 'mouth_open'
+            : viseme === 'ih' || viseme === 'ee' || viseme === 'ou' || amp > 0.08
+              ? 'mouth_half'
+              : `mouth_closed_${mood}`;
+        head(mouthLayer);
         layer('front_hair', headX, headY, rot + sway * 0.35);
         layer('accessories', headX + sway * 0.15, headY, rot + sway * 0.6);
         ctx.restore();

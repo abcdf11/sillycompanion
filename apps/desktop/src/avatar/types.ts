@@ -72,11 +72,14 @@ export type AvatarDefinition =
       offsetY?: number;
     };
 
+export type VisemeShape = 'sil' | 'aa' | 'ih' | 'ou' | 'ee' | 'oh';
+
 export interface AvatarMotion {
   x: number;
   y: number;
   walking: boolean;
   amplitude: number;
+  viseme?: VisemeShape;
   perched?: boolean;
   surface?: string;
 }

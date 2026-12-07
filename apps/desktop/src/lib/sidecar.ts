@@ -5,8 +5,11 @@ import { useApp } from './store';
 const MAX_CARD_BYTES = 24 * 1024 * 1024;
 const PREVIEW_STORAGE_KEY = 'sillycompanion.previewInfo';
 class SidecarClient {
-  private levels = new Set<(amplitude: number) => void>();
-  onLevel(callback: (amplitude: number) => void) { this.levels.add(callback); return () => { this.levels.delete(callback); }; }
+  private levels = new Set<(amplitude: number, viseme?: 'sil' | 'aa' | 'ih' | 'ou' | 'ee' | 'oh') => void>();
+  onLevel(callback: (amplitude: number, viseme?: 'sil' | 'aa' | 'ih' | 'ou' | 'ee' | 'oh') => void) {
+    this.levels.add(callback);
+    return () => { this.levels.delete(callback); };
+  }
   private socket: WebSocket | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -89,9 +92,9 @@ class SidecarClient {
         if (this.socket !== ws) return;
         try {
           const event = parseServerEvent(data);
-          if (event.type === 'avatar.viseme') { this.levels.forEach(callback => callback(event.payload.amplitude)); return; }
+          if (event.type === 'avatar.viseme') { this.levels.forEach(callback => callback(event.payload.amplitude, event.payload.viseme)); return; }
           if (event.type === 'state.snapshot') { useApp.getState().setConnection('connected', info); useApp.getState().setError(null); }
-          if ((event.type === 'character.exported' || event.type === 'chat.exported') && this.client === 'studio') this.download(event.payload.filename, event.payload.data_base64);
+          if ((event.type === 'character.exported' || event.type === 'chat.exported' || event.type === 'preset.exported') && this.client === 'studio') this.download(event.payload.filename, event.payload.data_base64);
           useApp.getState().receive(event);
         } catch (error) { useApp.getState().setError(`Protocol error: ${String(error)}`); }
       };
@@ -126,6 +129,11 @@ class SidecarClient {
     const info = useApp.getState().info;
     const clean = filename.replace(/^\/+/, '');
     return info ? `http://127.0.0.1:${info.port}/avatar-pack/${encodeURIComponent(packId)}/${encodeURI(clean)}?token=${encodeURIComponent(info.token)}` : '';
+  }
+  generatedUrl(pathOrName: string): string {
+    const info = useApp.getState().info;
+    const filename = pathOrName.replace(/^\/?generated\//, '').replace(/^\/+/, '');
+    return info ? `http://127.0.0.1:${info.port}/generated/${encodeURIComponent(filename)}?token=${encodeURIComponent(info.token)}` : '';
   }
   async importCard(file: File) {
     if (file.size > MAX_CARD_BYTES) throw new Error('Character cards must be smaller than 24 MiB.');

@@ -181,3 +181,130 @@ def test_ws_agent_slash_command_delegates_to_openclaw(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_openclaw_autodiscovers_token_from_home_config(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    cfg_dir = fake_home / ".openclaw-phoebe"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "openclaw.json").write_text(
+        json.dumps({"gateway": {"auth": {"token": "auto-home-token"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.delenv("PHOEBE_LEGACY_ROOT", raising=False)
+    monkeypatch.delenv("OPENCLAW_TOKEN", raising=False)
+    monkeypatch.delenv("OPENCLAW_GATEWAY_TOKEN", raising=False)
+
+    store = Store(tmp_path / "phoebe.db")
+    seed_default_character(store)
+    hub = Hub(store)
+    assert hub.agent.openclaw._resolve_token() == "auto-home-token"
+
+    store.update_settings({"openclaw_token": "explicit-ui-token"})
+    assert hub.agent.openclaw._resolve_token() == "explicit-ui-token"
+
+
+def test_openclaw_port_match_and_chat_brain_autofill(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    (fake_home / ".openclaw").mkdir(parents=True)
+    (fake_home / ".openclaw" / "openclaw.json").write_text(
+        json.dumps({"gateway": {"port": 19999, "auth": {"token": "wrong-port-token"}}}),
+        encoding="utf-8",
+    )
+    (fake_home / ".openclaw-custom").mkdir(parents=True)
+    (fake_home / ".openclaw-custom" / "openclaw.json").write_text(
+        json.dumps({"gateway": {"port": 18800, "auth": {"token": "matched-port-token"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.delenv("PHOEBE_LEGACY_ROOT", raising=False)
+    monkeypatch.delenv("OPENCLAW_TOKEN", raising=False)
+    monkeypatch.delenv("OPENCLAW_GATEWAY_TOKEN", raising=False)
+
+    server, url, calls = _start_mock_openclaw()
+    try:
+        # Rewrite the custom profile to match the dynamic test server port
+        port = int(url.rsplit(":", 1)[-1])
+        (fake_home / ".openclaw-custom" / "openclaw.json").write_text(
+            json.dumps({"gateway": {"port": port, "auth": {"token": "matched-port-token"}}}),
+            encoding="utf-8",
+        )
+        store = Store(tmp_path / "phoebe.db")
+        seed_default_character(store)
+        store.update_settings(
+            {
+                "model": "openai/openclaw/default",
+                "api_base": f"{url}/v1",
+                "api_key": "",
+                "openclaw_url": url,
+                "openclaw_token": "",
+                "agent_tool_instructions": False,
+                "voice_enabled": False,
+            }
+        )
+        hub = Hub(store)
+        assert hub.agent.openclaw._resolve_token() == "matched-port-token"
+
+        seen_kwargs: dict = {}
+
+        async def fake_stream(cfg, _wire, _cancel):
+            seen_kwargs["api_key"] = cfg.api_key
+            yield "Done!"
+
+        monkeypatch.setattr("phoebe_sidecar.app.stream_chat", fake_stream)
+        cid = hub.active_character_id()
+        assert cid is not None
+        chat_id = hub.ensure_chat(cid)
+        store.add_message(chat_id, "user", "hi")
+        asyncio.run(hub.generate(chat_id, hub.reserve(chat_id)))
+        assert seen_kwargs.get("api_key") == "matched-port-token"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_live_auto_start_and_continuous_settings_defaults_off(tmp_path):
+    store = Store(tmp_path / "phoebe.db")
+    seed_default_character(store)
+    hub = Hub(store)
+    pub = hub.public_settings()
+    assert pub["live_auto_start"] is False
+    assert pub["live_continuous_screen"] is False
+    assert pub["live_continuous_pc_audio"] is False
+
+
+def test_live_tool_handler_passes_context_and_notifies_live(tmp_path, monkeypatch):
+    store = Store(tmp_path / "phoebe.db")
+    seed_default_character(store)
+    store.update_settings({"openclaw_enabled": True, "openclaw_require_approval": False})
+    hub = Hub(store)
+    hub.active_window = "Visual Studio Code"
+    hub.companion.subtitle = "Help me fix app.py"
+
+    captured: dict = {}
+
+    def fake_launch(goal, *, context="", chat_id=None, notify_live=False):
+        captured["goal"] = goal
+        captured["context"] = context
+        captured["chat_id"] = chat_id
+        captured["notify_live"] = notify_live
+        return None
+
+    class DummyLoop:
+        def call_soon_threadsafe(self, fn):
+            fn()
+
+    hub.companion.loop = DummyLoop()
+    hub.companion.live_chat = "chat_123"
+    monkeypatch.setattr(hub.agent, "launch_openclaw_task", fake_launch)
+
+    res = hub.agent.openclaw.live_tool_handler("do_task", {"goal": "Check pytest errors"})
+    assert res["ok"] is True
+    assert captured["goal"] == "Check pytest errors"
+    assert "Visual Studio Code" in captured["context"]
+    assert "Help me fix app.py" in captured["context"]
+    assert captured["chat_id"] == "chat_123"
+    assert captured["notify_live"] is True

@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27", "pyinstaller>=6.0"]
+memory = ["lancedb>=0.15"]
+voice-local = ["kokoro-onnx>=0.4"]
 
 [project.scripts]
 phoebe-sidecar = "phoebe_sidecar.__main__:main"

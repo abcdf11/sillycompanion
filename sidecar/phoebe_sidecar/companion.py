@@ -8,11 +8,14 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import json
+import math
 import sys
 import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .voice import VoiceManager
 
 if TYPE_CHECKING:
     from .app import Hub
@@ -24,6 +27,10 @@ class CompanionRuntime:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.live: Any = None
         self.voice: Any = None
+        self.voice_manager = VoiceManager(
+            on_speaking=lambda speaking: self.speech_state(speaking=speaking),
+            on_status=lambda kind, msg: self.note(msg, kind),
+        )
         self.web: Any = None
         self.analyst: Any = None
         self.screen: Any = None
@@ -46,16 +53,40 @@ class CompanionRuntime:
         brain_workspace.ROOT = self.hub.store.path.parent / "brain"
         brain_workspace.ROOT.mkdir(exist_ok=True)
         self.queue(self.meter())
+        s = self.hub.settings()
+        if s.get("live_auto_start") and s.get("gemini_api_key"):
+            self.queue(self._auto_start_live())
+
+    async def _auto_start_live(self) -> None:
+        await asyncio.sleep(1.2)
+        if self.closed or self.live is not None:
+            return
+        s = self.hub.settings()
+        if not s.get("live_auto_start") or not s.get("gemini_api_key"):
+            return
+        try:
+            await self.control("start_live")
+        except Exception as exc:
+            await self.note(f"Live auto-start failed: {exc}", "error")
 
     async def meter(self) -> None:
-        previous = 0.0
+        previous = (0.0, "sil")
         while not self.closed:
             await asyncio.sleep(.08 if self.speaking else .5)
-            source = self.live if self.live is not None else self.voice
-            amplitude = source.get_current_amplitude() if source is not None and self.speaking else 0.0
-            if amplitude != previous or self.speaking:
-                await self.hub.broadcast("avatar.viseme", {"amplitude": max(0.0, min(1.0, amplitude))})
-                previous = amplitude
+            if self.voice_manager.is_speaking and self.speaking:
+                amplitude, viseme = self.voice_manager.get_current_viseme()
+            elif self.speaking:
+                source = self.live if self.live is not None else self.voice
+                amplitude = source.get_current_amplitude() if source is not None else 0.0
+                amplitude = max(0.0, min(1.0, float(amplitude)))
+                viseme = "sil" if amplitude < 0.05 else ("aa" if amplitude > 0.45 else "ih")
+            else:
+                amplitude, viseme = 0.0, "sil"
+            amplitude = max(0.0, min(1.0, float(amplitude)))
+            current = (amplitude, viseme)
+            if current != previous or self.speaking:
+                await self.hub.broadcast("avatar.viseme", {"amplitude": amplitude, "viseme": viseme})
+                previous = current
 
     def view(self) -> dict[str, Any]:
         return {"status": self.status, "subtitle": self.subtitle, "live": self.live is not None,
@@ -85,7 +116,16 @@ class CompanionRuntime:
         await self.hub.broadcast("companion.state", self.view())
 
     async def note(self, text: str, kind: str = "status") -> None:
-        for key in ("api_key", "gemini_api_key", "openclaw_token"):
+        for key in (
+            "api_key",
+            "gemini_api_key",
+            "openclaw_token",
+            "elevenlabs_api_key",
+            "novelai_api_key",
+            "horde_api_key",
+            "image_api_key",
+            "translate_api_key",
+        ):
             secret = self.hub.settings().get(key)
             if isinstance(secret, str) and secret:
                 text = text.replace(secret, "[redacted]")
@@ -113,9 +153,9 @@ class CompanionRuntime:
 
     async def on_reply(self, text: str) -> None:
         self.subtitle = ""
-        if self.hub.settings().get("voice_enabled") and self.live is None:
-            await self.ensure_voice()
-            self.voice.speak(text)
+        s = self.hub.settings()
+        if s.get("voice_enabled") and self.live is None:
+            self.voice_manager.speak(text, s)
 
     async def ensure_voice(self, microphone: bool = False) -> None:
         if self.voice is None:
@@ -327,52 +367,65 @@ class CompanionRuntime:
             await self.publish()
 
     async def expire_capture(self, which: str, deadline: float) -> None:
+        if math.isinf(deadline):
+            return
         await asyncio.sleep(60)
         if self.deadlines[which] == deadline:
             await self.stop_capture(which)
             await self.note(f"{which.capitalize()} sharing ended after 60 seconds.", "privacy")
 
     async def control(self, action: str, text: str = "") -> None:
-        if action == "start_live":
-            if self.live is not None:
-                return
+        if action in ("start_live", "start_live_full"):
+            full_mode = action == "start_live_full"
             settings = self.hub.settings()
-            if not settings.get("gemini_api_key"):
-                raise ValueError("Add your Gemini API key in Companion settings first.")
-            if self.web:
-                await self.control("web_stop")
-            from .legacy.live_brain import LiveBrain
-            runtime = self
-            class ApprovedController:
-                def run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-                    return runtime.run_pc(name, args)
-            self.live = LiveBrain(settings["gemini_api_key"], settings["live_model"], settings["live_voice"], controller=ApprovedController())
-            persona = (self.persona() or "You are Phoebe Chubby, a witty, playful desktop pet. Keep spoken replies natural and concise.") + " Screen and PC audio are off until explicitly shared; request approval for every computer action."
-            if settings.get("openclaw_enabled"):
-                persona += " You also have OpenClaw agent hands via do_task(goal) and task_status() to use the browser, shell, and files on the user's computer (each task asks for UI approval)."
-            self.live.persona = persona
-            cid = self.hub.active_character_id()
-            self.live_chat = self.hub.ensure_chat(cid) if cid else None
-            self.live.vision_tool = self._vision
-            from .agent.openclaw import OPENCLAW_LIVE_TOOLS
-            from .legacy.brain_workspace import MEMORY_TOOLS
-            from .legacy.screen_analyst import CODE_TOOL
-            self.live.extra_tools.extend([(MEMORY_TOOLS, self.memory_tool), ([CODE_TOOL], self.code_tool)])
-            if settings.get("openclaw_enabled"):
-                self.live.extra_tools.append((OPENCLAW_LIVE_TOOLS, self.hub.agent.openclaw.live_tool_handler))
-            self.live.status_changed.connect(lambda text: self.queue(self.note(text, "live")))
-            self.live.error_occurred.connect(lambda text: self.queue(self.note(text, "error")))
-            self.live.speaking_state_changed.connect(lambda active: self.queue(self.speech_state(speaking=active)))
-            self.live.listening_state_changed.connect(lambda active: self.queue(self.speech_state(listening=active)))
-            self.live.user_turn_done.connect(lambda text: self.queue(self.submit_transcript(text)))
-            self.live.reply_partial.connect(lambda text: self.queue(self.partial(text)))
-            self.live.reply_done.connect(lambda emotion, text: self.queue(self.live_reply(emotion, text)))
-            self.live.action_performed.connect(lambda text, _ok: self.queue(self.note(text, "tool")))
-            self.live.mic_status_changed.connect(lambda _ok, text: self.queue(self.note(text, "microphone")))
-            if self.voice:
-                self.voice.stop_speaking()
-            self.live.start()
-            await self.note("Live call started. Microphone is shared with Gemini until you end the call.", "live")
+            if self.live is None:
+                if not settings.get("gemini_api_key"):
+                    raise ValueError("Add your Gemini API key in Companion settings first.")
+                if self.web:
+                    await self.control("web_stop")
+                await self.voice_manager.stop()
+                from .legacy.live_brain import LiveBrain
+                runtime = self
+                class ApprovedController:
+                    def run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+                        return runtime.run_pc(name, args)
+                self.live = LiveBrain(settings["gemini_api_key"], settings["live_model"], settings["live_voice"], controller=ApprovedController())
+                persona = (self.persona() or "You are Phoebe Chubby, a witty, playful desktop pet. Keep spoken replies natural and concise.")
+                if full_mode or settings.get("live_continuous_screen") or settings.get("live_continuous_pc_audio"):
+                    persona += " When screen or PC audio sharing is active, watch the live frames / screen notes and listen to [PC audio notes] naturally to react and answer with real detail."
+                else:
+                    persona += " Screen and PC audio stay off until explicitly shared."
+                if settings.get("openclaw_enabled") or full_mode:
+                    persona += " You have OpenClaw agent hands via do_task(goal) and task_status() to execute computer tasks (browser, shell, files, coding) for the user; call do_task for multi-step work and report [Task result] notes back verbally."
+                persona += " Request approval before executing computer actions."
+                self.live.persona = persona
+                cid = self.hub.active_character_id()
+                self.live_chat = self.hub.ensure_chat(cid) if cid else None
+                self.live.vision_tool = self._vision
+                from .agent.openclaw import OPENCLAW_LIVE_TOOLS
+                from .legacy.brain_workspace import MEMORY_TOOLS
+                from .legacy.screen_analyst import CODE_TOOL
+                self.live.extra_tools.extend([(MEMORY_TOOLS, self.memory_tool), ([CODE_TOOL], self.code_tool)])
+                if settings.get("openclaw_enabled"):
+                    self.live.extra_tools.append((OPENCLAW_LIVE_TOOLS, self.hub.agent.openclaw.live_tool_handler))
+                self.live.status_changed.connect(lambda text: self.queue(self.note(text, "live")))
+                self.live.error_occurred.connect(lambda text: self.queue(self.note(text, "error")))
+                self.live.speaking_state_changed.connect(lambda active: self.queue(self.speech_state(speaking=active)))
+                self.live.listening_state_changed.connect(lambda active: self.queue(self.speech_state(listening=active)))
+                self.live.user_turn_done.connect(lambda text: self.queue(self.submit_transcript(text)))
+                self.live.reply_partial.connect(lambda text: self.queue(self.partial(text)))
+                self.live.reply_done.connect(lambda emotion, text: self.queue(self.live_reply(emotion, text)))
+                self.live.action_performed.connect(lambda text, _ok: self.queue(self.note(text, "tool")))
+                self.live.mic_status_changed.connect(lambda _ok, text: self.queue(self.note(text, "microphone")))
+                if self.voice:
+                    self.voice.stop_speaking()
+                self.live.start()
+                await self.note("Live call started. Microphone is shared with Gemini until you end the call.", "live")
+            if (full_mode or settings.get("live_continuous_screen")) and not settings.get("pet_blindfold") and self.screen is None:
+                await self.control("share_screen", "continuous")
+            if (full_mode or settings.get("live_continuous_pc_audio")) and self.pc_audio is None:
+                await self.control("listen_pc", "continuous")
+            return
         elif action == "stop_live":
             await self.stop_capture("screen")
             await self.stop_capture("audio")
@@ -451,7 +504,8 @@ class CompanionRuntime:
             await self._ensure_analyst()
             await self.stop_capture("screen")
             from .legacy.screen_stream import ScreenStreamer
-            deadline = time.monotonic() + 60
+            continuous = text == "continuous" or bool(self.hub.settings().get("live_continuous_screen"))
+            deadline = float("inf") if continuous else time.monotonic() + 60
             def send_frame(frame: bytes) -> None:
                 if self.live and self.screen is streamer and self.deadlines["screen"] == deadline and time.monotonic() < deadline and not self.hub.settings().get("pet_blindfold"):
                     self.live.push_frame(frame)
@@ -459,19 +513,28 @@ class CompanionRuntime:
             self.screen = streamer
             self.deadlines["screen"] = deadline
             self.screen.start()
-            self.queue(self.expire_capture("screen", self.deadlines["screen"]))
-            await self.note("Primary screen shared with Gemini for 60 seconds.", "privacy")
+            if not math.isinf(deadline):
+                self.queue(self.expire_capture("screen", deadline))
+            await self.note(
+                "Primary screen watching continuously during this live call." if continuous else "Primary screen shared with Gemini for 60 seconds.",
+                "privacy",
+            )
         elif action == "listen_pc":
             if not self.live:
                 raise ValueError("Start a live call before sharing PC audio.")
             await self.stop_capture("audio")
             from .legacy.pc_audio import PcAudioListener
-            deadline = time.monotonic() + 60
+            continuous = text == "continuous" or bool(self.hub.settings().get("live_continuous_pc_audio"))
+            deadline = float("inf") if continuous else time.monotonic() + 60
             self.pc_audio = PcAudioListener(self.hub.settings()["gemini_api_key"], lambda text, _interesting, _hint: self.queue(self.audio_note(text, deadline)), is_suppressed=lambda: self.speaking)
             self.deadlines["audio"] = deadline
             self.pc_audio.start()
-            self.queue(self.expire_capture("audio", self.deadlines["audio"]))
-            await self.note("PC audio shared with Gemini for 60 seconds.", "privacy")
+            if not math.isinf(deadline):
+                self.queue(self.expire_capture("audio", deadline))
+            await self.note(
+                "PC audio listening continuously during this live call." if continuous else "PC audio shared with Gemini for 60 seconds.",
+                "privacy",
+            )
         elif action in ("stop_screen", "stop_pc"):
             await self.stop_capture("screen" if action == "stop_screen" else "audio")
         elif action in ("web_start", "web_login", "web_finish"):
@@ -500,15 +563,16 @@ class CompanionRuntime:
             line = "Hey! Watch the cheeks!" if action == "poke" else "Whoa, put me down!"
             self.subtitle = line
             await self.hub.broadcast("avatar.emotion", {"emotion": "CHAOTIC"})
-            if self.hub.settings().get("voice_enabled"):
-                await self.ensure_voice()
-                self.voice.speak(line)
+            s = self.hub.settings()
+            if s.get("voice_enabled"):
+                self.voice_manager.speak(line, s)
             await self.publish()
         elif action == "stop_speaking":
             if self.live:
                 self.live.stop_speaking()
             if self.voice:
                 self.voice.stop_speaking()
+            await self.voice_manager.stop()
         else:
             raise ValueError("Unknown companion action.")
 
@@ -524,9 +588,11 @@ class CompanionRuntime:
     async def configure(self) -> None:
         if self.hub.settings().get("pet_blindfold", True):
             await self.stop_capture("screen")
-        if not self.hub.settings().get("voice_enabled") and self.voice:
-            voice, self.voice = self.voice, None
-            await asyncio.to_thread(voice.shutdown)
+        if not self.hub.settings().get("voice_enabled"):
+            await self.voice_manager.stop()
+            if self.voice:
+                voice, self.voice = self.voice, None
+                await asyncio.to_thread(voice.shutdown)
         if not self.hub.settings().get("pc_control_enabled"):
             for _record, future in self.pending.values():
                 if not future.done():
@@ -536,6 +602,7 @@ class CompanionRuntime:
     async def close(self) -> None:
         await self.control("stop_live")
         await self.control("web_stop")
+        await self.voice_manager.stop()
         if self.voice:
             await asyncio.to_thread(self.voice.shutdown)
         self.closed = True

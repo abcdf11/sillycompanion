@@ -85,6 +85,27 @@ pub fn set_clickthrough_enabled(window: WebviewWindow, state: tauri::State<'_, H
     Ok(())
 }
 
+pub const ACTIVE_POLL: Duration = Duration::from_millis(50);
+pub const IDLE_POLL: Duration = Duration::from_millis(250);
+/// Logical pixels around the pet inside which the cursor keeps hit testing at full rate.
+const NEAR_MARGIN: f64 = 240.0;
+
+/// Poll fast only while something can change quickly: the pet is moving or about to hop, or the
+/// cursor is near the pet (or moving fast enough to reach it before the next idle poll).
+/// `cursor_distance` / `cursor_travel` are logical pixels; travel is since the previous poll.
+pub fn poll_interval(visible: bool, walking: bool, hop_soon: bool, cursor_distance: f64, cursor_travel: f64) -> Duration {
+    if !visible { return IDLE_POLL; }
+    if walking || hop_soon { return ACTIVE_POLL; }
+    // Assume the cursor may keep its speed for the slow interval (5x the fast one).
+    if cursor_distance <= NEAR_MARGIN + cursor_travel * 5.0 { ACTIVE_POLL } else { IDLE_POLL }
+}
+
+fn distance_to_rect(px: f64, py: f64, left: f64, top: f64, right: f64, bottom: f64) -> f64 {
+    let dx = (left - px).max(0.0).max(px - right);
+    let dy = (top - py).max(0.0).max(py - bottom);
+    (dx * dx + dy * dy).sqrt()
+}
+
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         use tauri::Emitter;
@@ -96,10 +117,13 @@ pub fn start(app: AppHandle) {
         let mut perched_now = false;
         let mut last_perch_check = -10.0_f64;
         let own_pid = std::process::id();
+        let mut sleep_for = ACTIVE_POLL;
+        let mut last_cursor: Option<(f64, f64)> = None;
         loop {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(sleep_for);
+            sleep_for = IDLE_POLL;
             let Some(window) = app.get_webview_window("pet") else { break; };
-            if !window.is_visible().unwrap_or(false) { continue; }
+            if !window.is_visible().unwrap_or(false) { last_cursor = None; continue; }
             let state = app.state::<HitTestState>();
             let now = origin_time.elapsed().as_secs_f64();
             if let (Ok(cursor), Ok(position), Ok(size), Ok(scale)) = (window.cursor_position(), window.inner_position(), window.inner_size(), window.scale_factor()) {
@@ -173,6 +197,13 @@ pub fn start(app: AppHandle) {
                     let _ = window.emit("pet://motion", serde_json::json!({"x": look_x, "y": look_y, "walking": walking, "perched": perched_now, "surface": surface_name}));
                     last_look = (look_x, look_y, walking, perched_now);
                 }
+                let (cx, cy) = (cursor.x / scale, cursor.y / scale);
+                let (left, top) = (position.x as f64 / scale, position.y as f64 / scale);
+                let distance = distance_to_rect(cx, cy, left, top, left + size.width as f64 / scale, top + size.height as f64 / scale);
+                let travel = last_cursor.map_or(f64::INFINITY, |(lx, ly): (f64, f64)| ((cx - lx).powi(2) + (cy - ly).powi(2)).sqrt());
+                last_cursor = Some((cx, cy));
+                let hop_soon = (can_roam && next_hop - now < 0.3) || (want_perch && motion.is_none() && now - last_perch_check >= 0.4);
+                sleep_for = poll_interval(true, walking, hop_soon, distance, travel);
             }
             let ignore = if !state.enabled.load(Ordering::Relaxed) { false } else {
                 match (window.cursor_position(), window.inner_position(), window.scale_factor(), state.rects.lock()) {
@@ -199,5 +230,24 @@ mod tests {
         assert!(!region.contains(20.0, 30.0));
         assert!(region.contains(70.0, 30.0));
         assert!(!region.contains(110.0, 30.0));
+    }
+
+    #[test]
+    fn polling_is_fast_only_when_something_can_change() {
+        assert_eq!(poll_interval(false, true, true, 0.0, 0.0), IDLE_POLL); // hidden
+        assert_eq!(poll_interval(true, true, false, 5000.0, 0.0), ACTIVE_POLL); // walking
+        assert_eq!(poll_interval(true, false, true, 5000.0, 0.0), ACTIVE_POLL); // hop / perch check due
+        assert_eq!(poll_interval(true, false, false, 0.0, 0.0), ACTIVE_POLL); // cursor over the pet
+        assert_eq!(poll_interval(true, false, false, 200.0, 0.0), ACTIVE_POLL); // near
+        assert_eq!(poll_interval(true, false, false, 900.0, 3.0), IDLE_POLL); // far and still
+        assert_eq!(poll_interval(true, false, false, 900.0, 200.0), ACTIVE_POLL); // racing towards it
+        assert_eq!(poll_interval(true, false, false, 900.0, f64::INFINITY), ACTIVE_POLL); // first sample
+    }
+
+    #[test]
+    fn rect_distance() {
+        assert_eq!(distance_to_rect(5.0, 5.0, 0.0, 0.0, 10.0, 10.0), 0.0);
+        assert_eq!(distance_to_rect(13.0, 14.0, 0.0, 0.0, 10.0, 10.0), 5.0);
+        assert_eq!(distance_to_rect(-7.0, 5.0, 0.0, 0.0, 10.0, 10.0), 7.0);
     }
 }
