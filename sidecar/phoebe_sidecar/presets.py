@@ -10,6 +10,53 @@ from .prompt import DEFAULT_MAIN_PROMPT, DEFAULT_PROMPT_BLOCKS
 _ST_BASE_IDENTIFIERS = {b["identifier"] for b in DEFAULT_PROMPT_BLOCKS}
 _ST_ROLE_VALUES = ("system", "user", "assistant")
 
+PRESET_SETTING_KEYS: tuple[str, ...] = (
+    "api_mode",
+    "instruct_template",
+    "temperature",
+    "top_p",
+    "min_p",
+    "top_k",
+    "repetition_penalty",
+    "typical_p",
+    "top_a",
+    "tfs",
+    "smoothing_factor",
+    "mirostat_mode",
+    "mirostat_tau",
+    "mirostat_eta",
+    "dry_multiplier",
+    "dry_base",
+    "dry_allowed_length",
+    "xtc_threshold",
+    "xtc_probability",
+    "banned_tokens",
+    "stop_strings",
+    "frequency_penalty",
+    "presence_penalty",
+    "max_tokens",
+    "max_history_messages",
+    "context_limit",
+    "prompt_blocks",
+    "main_prompt",
+    "jailbreak_prompt",
+    "nsfw_prompt",
+    "prefer_character_prompt",
+    "prefer_character_jailbreak",
+    "authors_note",
+    "authors_note_depth",
+    "authors_note_role",
+)
+
+
+def extract_preset_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Snapshot non-secret sampler, instruct, context, and prompt-block settings for preset storage."""
+    out: dict[str, Any] = {}
+    for key in PRESET_SETTING_KEYS:
+        if key in settings:
+            out[key] = copy.deepcopy(settings[key])
+    return out
+
 
 def _clamp_float(value: Any, low: float, high: float, default: float) -> float:
     try:
@@ -191,4 +238,4 @@ def export_st_preset(settings: dict[str, Any], name: str = "SillyCompanion Prese
     }
 
 
-__all__ = ["import_st_preset", "export_st_preset"]
+__all__ = ["PRESET_SETTING_KEYS", "extract_preset_settings", "import_st_preset", "export_st_preset"]

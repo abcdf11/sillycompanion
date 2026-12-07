@@ -97,7 +97,7 @@ def test_companion_mic_toggle_and_submit_cancels_active_generation(tmp_path, mon
 
         fake_stream = FakeStream()
 
-        def fake_open_mic(_sd):
+        def fake_open_mic(_sd, _device_spec=None):
             companion.voice._mic_stream = fake_stream
             return ("Fake Headset", 48000)
 

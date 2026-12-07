@@ -14,6 +14,13 @@ export const promptBlockSchema = z.object({
 });
 export type PromptBlock = z.infer<typeof promptBlockSchema>;
 
+export const liveProfileSchema = z.object({
+  id: z.string(), name: z.string(), protocol: z.enum(['gemini', 'openai', 'grok']),
+  model: z.string(), voice: z.string(), endpoint: z.string(), has_api_key: z.boolean(),
+});
+export type LiveProfile = z.infer<typeof liveProfileSchema>;
+export type LiveProfileDraft = Omit<LiveProfile, 'id' | 'has_api_key'> & { id?: string; api_key?: string };
+
 export const settingsSchema = z.object({
   user_name: z.string(), persona_description: z.string(), active_character_id: z.string().nullable(),
   model: z.string(), api_base: z.string(), api_key: z.boolean(), temperature: z.number(), top_p: z.number(),
@@ -49,6 +56,13 @@ export const settingsSchema = z.object({
   lorebook_case_sensitive: z.boolean().default(false),
   lorebook_match_whole_words: z.boolean().default(false),
   lorebook_use_group_scoring: z.boolean().default(false),
+  active_preset_id: z.string().default(''),
+  lorebook_vector_enabled: z.boolean().default(false),
+  lorebook_vector_top_k: z.number().default(3),
+  lorebook_vector_threshold: z.number().default(0.25),
+  auto_summarize_enabled: z.boolean().default(false),
+  auto_summarize_every: z.number().default(20),
+  summary_prompt: z.string().default(''),
   main_prompt: z.string(), jailbreak_prompt: z.string(), nsfw_prompt: z.string(),
   prefer_character_prompt: z.boolean(), prefer_character_jailbreak: z.boolean(), tag_instructions: z.boolean(),
   pet_roam: z.boolean(),
@@ -60,8 +74,10 @@ export const settingsSchema = z.object({
   share_active_window: z.boolean().default(false),
   avatar_pack_id: z.string().default('default-layered'),
   voice_enabled: z.boolean(),
-  tts_provider: z.enum(['edge', 'kokoro', 'elevenlabs', 'gpt_sovits']).default('edge'),
+  tts_provider: z.enum(['edge', 'kokoro', 'elevenlabs', 'gpt_sovits', 'local']).default('edge'),
   tts_voice: z.string().default('en-US-AnaNeural'),
+  local_tts_model_id: z.string().default(''),
+  local_tts_speed: z.number().default(1),
   kokoro_url: z.string().default('http://127.0.0.1:8880'),
   kokoro_voice: z.string().default('af_heart'),
   elevenlabs_api_key: z.boolean().default(false),
@@ -75,6 +91,7 @@ export const settingsSchema = z.object({
   audio_output_device: z.string().default(''),
   pc_control_enabled: z.boolean(), legacy_persona_enabled: z.boolean(),
   gemini_api_key: z.boolean(), live_model: z.string(), live_voice: z.string(),
+  live_profile_id: z.string().default(''), live_profiles: z.array(liveProfileSchema).default([]),
   live_auto_start: z.boolean().default(false),
   live_continuous_screen: z.boolean().default(false),
   live_continuous_pc_audio: z.boolean().default(false),
@@ -102,9 +119,11 @@ export const settingsSchema = z.object({
   translate_api_key: z.boolean().default(false),
   translate_target_lang: z.string().default('en'),
   ui_language: z.string().default('en'),
+  active_theme_id: z.string().default('builtin-default'),
+  theme_custom_css_enabled: z.boolean().default(true),
 });
 export type Settings = z.infer<typeof settingsSchema>;
-export type SettingsPatch = Partial<Omit<Settings, 'api_key' | 'gemini_api_key' | 'openclaw_token' | 'elevenlabs_api_key' | 'novelai_api_key' | 'horde_api_key' | 'image_api_key' | 'translate_api_key' | 'active_character_id'>> & {
+export type SettingsPatch = Partial<Omit<Settings, 'api_key' | 'gemini_api_key' | 'openclaw_token' | 'elevenlabs_api_key' | 'novelai_api_key' | 'horde_api_key' | 'image_api_key' | 'translate_api_key' | 'active_character_id' | 'live_profiles'>> & {
   api_key?: string; gemini_api_key?: string; openclaw_token?: string; elevenlabs_api_key?: string;
   novelai_api_key?: string; horde_api_key?: string; image_api_key?: string; translate_api_key?: string;
 };
@@ -131,6 +150,8 @@ export const chatSchema = z.object({
   parent_chat_id: z.string().nullable().optional(),
   branch_message_id: z.string().nullable().optional(),
   branch_swipe_index: z.number().nullable().optional(),
+  summary: z.string().optional(),
+  summary_through_ordinal: z.number().optional(),
   messages: z.array(messageSchema),
 });
 export type Chat = z.infer<typeof chatSchema>;
@@ -167,6 +188,7 @@ export const lorebookDetailSchema = z.object({
 export type LorebookDetail = z.infer<typeof lorebookDetailSchema>;
 export const companionSchema = z.object({
   status: z.string(), subtitle: z.string(), live: z.boolean(), web: z.boolean(), voice: z.boolean(), mic: z.boolean(), speaking: z.boolean(), screen: z.boolean(), pc_audio: z.boolean(), busy: z.boolean(),
+  live_protocol: z.enum(['', 'chat', 'gemini', 'openai', 'grok']).default(''),
   approvals: z.array(z.object({ id: z.string(), tool: z.string(), arguments: z.record(z.string(), z.unknown()), expires_at: z.number() })),
   logs: z.array(z.object({ id: z.string(), kind: z.string(), text: z.string(), created_at: z.number() })),
 });
@@ -370,6 +392,46 @@ export const databankHitSchema = z.object({
 });
 export type DataBankHit = z.infer<typeof databankHitSchema>;
 
+export const savedPresetSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.string().default('chat_completion'),
+  data: z.record(z.string(), z.unknown()).default({}),
+  created_at: z.number(),
+  updated_at: z.number(),
+});
+export type SavedPreset = z.infer<typeof savedPresetSchema>;
+
+export const themeItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  builtin: z.boolean().default(false),
+  data: z.record(z.string(), z.unknown()).default({}),
+  warnings: z.array(z.string()).default([]),
+  created_at: z.number().default(0),
+  updated_at: z.number().default(0),
+});
+export type ThemeItem = z.infer<typeof themeItemSchema>;
+
+export const ttsModelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  engine: z.string(),
+  source: z.string().default('imported'),
+  voice: z.string().default(''),
+  prompt_text: z.string().default(''),
+  lang: z.string().default('en'),
+  files: z.array(z.string()).default([]),
+  model_file: z.string().default(''),
+  config_file: z.string().default(''),
+  voices_file: z.string().default(''),
+  ref_audio_file: z.string().default(''),
+  total_bytes: z.number().default(0),
+  created_at: z.number().default(0),
+  updated_at: z.number().default(0),
+});
+export type LocalTtsModel = z.infer<typeof ttsModelSchema>;
+
 export const workbenchStateSchema = z.object({
   providers: z.array(providerCatalogItemSchema).default([]),
   model_presets: z.array(modelPresetSchema).default([]),
@@ -378,6 +440,9 @@ export const workbenchStateSchema = z.object({
   quick_replies: z.array(quickReplySchema).default([]),
   groups: z.array(groupChatSchema).default([]),
   databank_docs: z.array(databankDocSchema).default([]),
+  saved_presets: z.array(savedPresetSchema).default([]),
+  themes: z.array(themeItemSchema).default([]),
+  tts_models: z.array(ttsModelSchema).default([]),
 });
 export type WorkbenchState = z.infer<typeof workbenchStateSchema>;
 
@@ -389,6 +454,7 @@ export const snapshotSchema = z.object({
   chats: z.array(chatSummarySchema).default([]),
   lorebooks: z.array(lorebookSummarySchema).default([]),
   avatar_packs: z.array(avatarPackSchema).default([]),
+  cubism_core_installed: z.boolean().default(false),
   agent: agentStateSchema.default({ approvals: [], mcp_servers: [], mcp_tools: [], triggers: [], tasks: [] }),
   generating_chat_ids: z.array(z.string()).default([]),
   companion: companionSchema,
@@ -413,6 +479,7 @@ const promptSchema = z.object({
 export type Prompt = z.infer<typeof promptSchema>;
 export const audioDeviceSchema = z.object({
   id: z.string(),
+  spec: z.string().default(''),
   name: z.string(),
   hostapi: z.string().default(''),
   is_default: z.boolean().default(false),
@@ -431,6 +498,7 @@ const payloads = {
   'chat.done': z.object({ chat_id: z.string(), message: messageSchema, stopped: z.boolean() }),
   'chat.deleted': z.object({ chat_id: z.string(), message_id: z.string() }),
   'chat.error': z.object({ chat_id: z.string(), message: z.string() }),
+  'chat.summary': z.object({ chat_id: z.string(), summary: z.string(), summary_through_ordinal: z.number().default(0) }),
   'avatar.emotion': z.object({ emotion: z.string(), chat_id: z.string().optional() }),
   'avatar.action': z.object({ action: z.string(), chat_id: z.string().optional() }),
   'avatar.viseme': z.object({ amplitude: z.number().min(0).max(1), viseme: z.enum(['sil', 'aa', 'ih', 'ou', 'ee', 'oh']).optional() }),
@@ -441,12 +509,13 @@ const payloads = {
   'character.exported': z.object({ character_id: z.string(), filename: z.string(), data_base64: z.string() }),
   'lorebook.list': z.object({ lorebooks: z.array(lorebookSummarySchema) }),
   'lorebook.detail': z.object({ lorebook: lorebookDetailSchema }),
-  'avatar.packs': z.object({ packs: z.array(avatarPackSchema), saved: avatarPackSchema.optional() }),
+  'avatar.packs': z.object({ packs: z.array(avatarPackSchema), saved: avatarPackSchema.optional(), cubism_core_installed: z.boolean().optional() }),
   'agent.state': agentStateSchema,
   'agent.task_events': z.object({ task_id: z.string(), events: z.array(agentEventSchema) }),
   'agent.mcp_result': z.record(z.string(), z.unknown()),
   'agent.vision_result': z.object({ task_id: z.string(), width: z.number(), height: z.number(), bytes: z.number(), mime: z.string(), data_base64: z.string() }),
   'preset.exported': z.object({ filename: z.string(), data_base64: z.string() }),
+  'theme.exported': z.object({ filename: z.string(), data_base64: z.string() }),
   'memory.list': z.object({ backend: z.string(), count: z.number(), episodes: z.array(memoryEpisodeSchema) }),
   'memory.results': z.object({ query: z.string(), episodes: z.array(memoryEpisodeSchema) }),
   'backend.models': z.object({ models: z.array(z.string()) }),
@@ -493,7 +562,8 @@ export interface Requests {
   'lorebook.save': { lorebook_id?: string | null; name: string; enabled: boolean; book: Record<string, unknown> };
   'lorebook.delete': { lorebook_id: string };
   'avatar.list': Record<string, never>;
-  'avatar.save_pack': { pack_id?: string | null; manifest: Record<string, unknown>; asset_filename?: string; asset_base64?: string };
+  'avatar.save_pack': { pack_id?: string | null; manifest: Record<string, unknown>; asset_filename?: string; asset_base64?: string; assets?: Array<{ path: string; data_base64: string }> };
+  'avatar.upload_cubism_core': { filename: string; data_base64: string };
   'avatar.delete_pack': { pack_id: string };
   'agent.mcp_save': { server_id?: string | null; name: string; command: string; args: string[]; env: Record<string, string>; enabled: boolean; require_approval: boolean; timeout_sec: number };
   'agent.mcp_delete': { server_id: string };
@@ -510,6 +580,17 @@ export interface Requests {
   'agent.openclaw_run': { goal: string; chat_id?: string | null };
   'preset.import': { preset: Record<string, unknown> };
   'preset.export': { name?: string };
+  'preset.save': { preset_id?: string | null; name: string; kind?: 'chat_completion' | 'instruct' | 'sampler' | 'full'; data?: Record<string, unknown> };
+  'preset.apply': { preset_id: string };
+  'preset.delete': { preset_id: string };
+  'theme.import': { theme: Record<string, unknown>; filename?: string };
+  'theme.save': { theme_id?: string | null; name: string; data: Record<string, unknown> };
+  'theme.apply': { theme_id: string };
+  'theme.delete': { theme_id: string };
+  'theme.reset': Record<string, never>;
+  'theme.export': { theme_id?: string | null };
+  'chat.summarize': { chat_id: string };
+  'chat.set_summary': { chat_id: string; summary: string };
   'memory.list': { character_id?: string | null; limit?: number };
   'memory.search': { query: string; character_id?: string | null; limit?: number };
   'memory.delete': { memory_id: string };
@@ -532,13 +613,18 @@ export interface Requests {
   'databank.search': { query: string; character_id?: string | null; chat_id?: string | null; limit?: number };
   'image.generate': { prompt: string; chat_id?: string | null };
   'translate.run': { text: string; target_lang?: string; message_id?: string | null };
+  'tts.register_path': { model_path: string; name?: string; engine?: 'auto' | 'piper_onnx' | 'kokoro_onnx' | 'gpt_sovits_ref'; config_path?: string; voices_path?: string; voice?: string; prompt_text?: string; lang?: string };
+  'tts.delete': { model_id: string };
+  'tts.test': { text?: string };
   'settings.update': { patch: SettingsPatch };
   'context.active_window': { title: string };
   'prompt.inspect': { chat_id: string };
-  'companion.control': { action: CompanionAction; text?: string };
+  'companion.control': { action: CompanionAction; text?: string; chat_id?: string };
+  'live.profile.save': LiveProfileDraft;
+  'live.profile.delete': { id: string };
   'audio.list_devices': Record<string, never>;
   'approval.decide': { call_id: string; allow: boolean };
 }
-export type CompanionAction = 'start_live' | 'start_live_full' | 'stop_live' | 'ptt_start' | 'ptt_stop' | 'mic_start' | 'mic_stop' | 'install_whisper' | 'check_screen' | 'share_screen' | 'listen_pc' | 'stop_screen' | 'stop_pc' | 'web_start' | 'web_login' | 'web_finish' | 'web_stop' | 'poke' | 'grab' | 'stop_speaking';
+export type CompanionAction = 'start_live' | 'start_gemini' | 'start_live_full' | 'stop_live' | 'ptt_start' | 'ptt_stop' | 'mic_start' | 'mic_stop' | 'install_whisper' | 'check_screen' | 'share_screen' | 'listen_pc' | 'stop_screen' | 'stop_pc' | 'web_start' | 'web_login' | 'web_finish' | 'web_stop' | 'pat' | 'poke' | 'grab' | 'stop_speaking';
 export interface SidecarInfo { port: number; token: string; ready: boolean; state: 'starting' | 'ready' | 'crashed'; error: string | null }
 export interface HitRegion { x: number; y: number; width: number; height: number; mask?: AlphaMask }

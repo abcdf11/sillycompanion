@@ -50,7 +50,7 @@ flowchart LR
 
     subgraph External["Local & Cloud Integrations"]
         Providers["Local & Cloud LLMs (LM Studio, Ollama, OpenAI, Anthropic, Gemini)"]
-        GeminiLive["Gemini Live API (Bidi Audio + Tools)"]
+        NativeLive["Native voice APIs (Gemini Live, OpenAI Realtime, Grok Voice)"]
         McpProcs["Stdio MCP Servers (JSON-RPC 2.0)"]
         OpenClawGW["OpenClaw Gateway (127.0.0.1:18800 /v1)"]
     end
@@ -63,7 +63,7 @@ flowchart LR
     StudioWin <-->|"WS v1 + HTTP /avatar*"| Hub
     Hub <--> Store
     Hub --> Prompt --> LLM --> Providers
-    Hub <--> Companion --> GeminiLive
+    Hub <--> Companion --> NativeLive
     Hub <--> Agent
     Agent --> McpProcs
     Agent --> OpenClawGW
@@ -306,7 +306,8 @@ sequenceDiagram
 | **Lorebooks** | `lorebook.list` / `get` / `save` / `delete` | `{ lorebook_id?, name?, enabled?, book? }` | `lorebook.list`, `lorebook.detail` |
 | **Avatars** | `avatar.list` / `save_pack` / `delete_pack` | `{ pack_id?, manifest?, asset_filename?, asset_base64? }` | `avatar.packs` |
 | **Settings** | `settings.update` | `{ patch: Partial<Settings> }` (`SettingsPatch`, `extra="forbid"`) | `settings.changed`, `agent.state`, reconfigures companion |
-| **Companion** | `companion.control` | `{ action: "start_live"\|"stop_live"\|"ptt_start"\|"ptt_stop"\|"mic_start"\|"mic_stop"\|"install_whisper"\|"check_screen"\|"share_screen"\|"listen_pc"\|"stop_screen"\|"stop_pc"\|"web_start"\|"web_login"\|"web_finish"\|"web_stop"\|"poke"\|"grab"\|"stop_speaking", text? }` | `companion.state` (+ transcripts/replies/live states) |
+| **Companion** | `companion.control` | `{ action, chat_id?, text? }`. Call actions include `start_live`, `start_gemini`, `start_live_full`, and `stop_live`. `start_live` uses the configured `live_profile_id`. | `companion.state`, `chat.message` |
+| **Companion** | `live.profile.save` / `live.profile.delete` | Save `{ id?, name, protocol, model, voice, endpoint?, api_key? }` or delete `{ id }`. `protocol` is `gemini`, `openai`, or `grok`. | `settings.changed` with public profiles and key-presence flags |
 | | `approval.decide` | `{ call_id, allow }` | Resolves CompanionRuntime tool/screen approval |
 | **Agent & MCP** | `agent.mcp_save` / `delete` / `connect` / `disconnect` | Server config or `{ server_id }` | `agent.state` |
 | | `agent.mcp_call` | `{ server_id, tool_name, arguments }` | `agent.state` (if approval needed), `agent.mcp_result` |
@@ -331,7 +332,7 @@ sequenceDiagram
 | `avatar.emotion` / `avatar.action` / `avatar.viseme` / `avatar.packs` | Live avatar cues (`emotion`, `action`, timed `{ amplitude, viseme? }`) and avatar pack catalog |
 | `settings.changed` | `{ settings }` with secret keys masked to booleans |
 | `prompt.last` | `{ chat_id, messages, token_estimate, budget, lorebook, model?, request?, tools?, tool_note?, usage? }` (credentials stripped; `usage` only when the provider reports measured tokens) |
-| `companion.state` | `{ status, subtitle, live, web, voice, mic, speaking, screen, pc_audio, busy, approvals, logs }` |
+| `companion.state` | `{ status, subtitle, live, live_protocol, web, voice, mic, speaking, screen, pc_audio, busy, approvals, logs }`. `live` signals a native worker. `live_protocol` also represents turn-based `chat` voice and the empty string for no call. |
 | `agent.state` | `{ approvals, mcp_servers, mcp_tools, triggers, tasks, openclaw }` |
 | `agent.task_events` / `agent.mcp_result` / `agent.vision_result` | Task audit trail, truncated MCP response, or base64 JPEG capture metadata |
 | `error` | `{ message }` with matching `re` request ID |
@@ -525,6 +526,7 @@ On Windows, running `npm --prefix studio run build -- --bundles nsis` compiles V
   - Shared SQLite WAL persistence, streaming LLM responses via LiteLLM + direct Chat/Text completion drivers (`backends/`: `koboldcpp`, `llamacpp`, `ooba_text`, `novelai`, `horde`, 19-provider catalog, Instruct templates, 8 model-family presets, DRY/XTC/Mirostat samplers, model discovery), native MCP tool-calling loop, tag extraction, V1/V2/V3 PNG & JSON card import/export/editing, branching chat history, JSONL import/export, World Info / Lorebooks with inclusion groups/recursion/budgets, `tiktoken` counting, ST preset import/export, reorderable prompt blocks, macros, and Prompt Inspector.
   - SillyTavern-style Workbench (`workbench/`, `WorkbenchPanel.tsx`, `lib/i18n.ts` across 8 languages): Regex scripts, pipe-chained STscript & Quick Replies, multi-character Group Chats, scoped File RAG Data Bank, Image Generation (`pollinations`, `a1111`, `comfyui`, `openai`), Translation (`llm`, `libretranslate`, `deepl`), and four backing SQLite tables (`regex_scripts`, `quick_replies`, `groups`, `databank_docs`).
   - Modular avatars (`layered`, `sprite`, lazy Pixi `Live2D` with user-supplied Cubism Core + fallback, lazy Three.js + `@pixiv/three-vrm` 3D VRM + GLB fallback), serialized Whisper STT, modular TTS (`Edge`, `Kokoro`, `ElevenLabs`, `GPT-SoVITS`) with timed visemes, Gemini Live selectable models/voices + tool hooks, LanceDB/local-cosine episodic memory, stdio MCP client, hash-bound `PermissionBroker`, Heartbeat scheduler, opt-in scoped vision, and OpenClaw computer-use agent.
+  - Saved native Live model profiles with selectable API protocol, model, voice, endpoint, and sidecar-only API key. Gemini Live uses the SDK transport. `realtime.py` handles OpenAI Realtime and Grok Voice with 24 kHz PCM streaming and explicit turn commit. Both use the call's chat-bound persona and lore evaluation. The current-chat-model voice mode uses Whisper, the existing chat router and prompt workbench, and the configured text-to-speech provider.
   - Release packaging & CI (`build_sidecar.py`, `.github/workflows/release.yml`, `RELEASING.md`) with multi-OS Tauri bundles (`nsis`, `dmg`, `deb`, `appimage`) and Authenticode / Apple notarization hooks.
 - **Pending / Environment-Dependent:**
   - **Live verification on target hardware/keys:** Live model tool-calling test (`tools/test_tool_calling_live.py`), local `npm install` + `lancedb` install + fresh NSIS rebuild on Windows.

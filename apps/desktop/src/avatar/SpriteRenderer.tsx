@@ -18,9 +18,12 @@ export function SpriteRenderer({
 }: AvatarRendererProps & { definition: Extract<AvatarDefinition, { kind: 'sprite' }> }) {
   const ref = useRef<HTMLCanvasElement>(null);
 
+  const animationsSig = JSON.stringify(definition.animations ?? {});
+
   useEffect(() => {
     const canvas = ref.current!;
     const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 480, 480);
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const maskCanvas = document.createElement('canvas');
@@ -34,12 +37,13 @@ export function SpriteRenderer({
     async function run() {
       const img = await loadCachedImage(definition.source);
       if (disposed) return;
+      const anims = definition.animations ?? {};
       const clip =
-        definition.animations[action] ??
-        (isWalking ? definition.animations.WALK : undefined) ??
-        (isPerched ? definition.animations.SIT : undefined) ??
-        definition.animations[emotion] ??
-        definition.animations.IDLE ?? { frames: [0], fps: 1, loop: false };
+        anims[action] ??
+        (isWalking ? anims.WALK : undefined) ??
+        (isPerched ? anims.SIT : undefined) ??
+        anims[emotion] ??
+        anims.IDLE ?? { frames: [0], fps: 1, loop: false };
 
       let cursor = 0;
       const frames = reducedMotion ? [clip.frames[0] ?? 0] : clip.frames;
@@ -84,7 +88,7 @@ export function SpriteRenderer({
       disposed = true;
       if (timer) clearTimeout(timer);
     };
-  }, [definition, emotion, action, actionSequence, reducedMotion, motion, onMask]);
+  }, [definition.source, definition.columns, definition.rows, definition.scale, definition.offsetY, animationsSig, emotion, action, actionSequence, reducedMotion, motion, onMask]);
 
-  return <canvas ref={ref} width={480} height={480} className="avatar-canvas" aria-label={`Sprite avatar, feeling ${emotion.toLowerCase()}`} role="img"/>;
+  return <canvas key={definition.source} ref={ref} width={480} height={480} className="avatar-canvas" aria-label={`Sprite avatar, feeling ${emotion.toLowerCase()}`} role="img"/>;
 }

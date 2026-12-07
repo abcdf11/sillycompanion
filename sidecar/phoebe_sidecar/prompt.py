@@ -371,6 +371,7 @@ def assemble_prompt(
     world_info_after: str = "",
     lore: "LoreResult | None" = None,
     episodic_memory: str = "",
+    chat_summary: str = "",
 ) -> PromptAssembly:
     """Assemble prompt messages with reorderable blocks, lorebook slots, Author's Note, and token budgeting."""
     s = settings or PromptSettings()
@@ -472,6 +473,7 @@ def assemble_prompt(
         out: list[PromptMessage] = []
         mem_injected = False
         mem_text = (episodic_memory or "").strip()
+        summary_text = (chat_summary or "").strip()
         for b in block_specs:
             if b.get("enabled", True) is False:
                 continue
@@ -480,6 +482,8 @@ def assemble_prompt(
                 if mem_text and not mem_injected:
                     out.append(PromptMessage("system", mem_text, "episodicMemory"))
                     mem_injected = True
+                if summary_text:
+                    out.append(PromptMessage("system", f"Summary of earlier conversation:\n{summary_text}", "chatSummary"))
                 base = [PromptMessage("system", sub(s.new_chat_prompt), "chatHistory")] + turns
                 for m in _insert_depth_injections(base, ctx, s, sub, lore):
                     if m.content.strip():

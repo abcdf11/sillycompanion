@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from .fast_pc import FastPcAgent
 from .heartbeat import HeartbeatScheduler
 from .mcp_client import McpManager
 from .openclaw import OpenClawAgent
@@ -23,6 +24,7 @@ class AgentRuntime:
         self.hub = hub
         self.broker = PermissionBroker(hub.store, on_change=self.publish)
         self.mcp = McpManager(hub.store, self.broker, on_change=self.publish)
+        self.fast_pc = FastPcAgent(hub, self.broker)
         self.openclaw = OpenClawAgent(hub, self.broker)
         self.heartbeat = HeartbeatScheduler(hub)
 

@@ -94,7 +94,7 @@ class SidecarClient {
           const event = parseServerEvent(data);
           if (event.type === 'avatar.viseme') { this.levels.forEach(callback => callback(event.payload.amplitude, event.payload.viseme)); return; }
           if (event.type === 'state.snapshot') { useApp.getState().setConnection('connected', info); useApp.getState().setError(null); }
-          if ((event.type === 'character.exported' || event.type === 'chat.exported' || event.type === 'preset.exported') && this.client === 'studio') this.download(event.payload.filename, event.payload.data_base64);
+          if ((event.type === 'character.exported' || event.type === 'chat.exported' || event.type === 'preset.exported' || event.type === 'theme.exported') && this.client === 'studio') this.download(event.payload.filename, event.payload.data_base64);
           useApp.getState().receive(event);
         } catch (error) { useApp.getState().setError(`Protocol error: ${String(error)}`); }
       };
@@ -127,8 +127,88 @@ class SidecarClient {
   }
   avatarPackUrl(packId: string, filename: string): string {
     const info = useApp.getState().info;
-    const clean = filename.replace(/^\/+/, '');
-    return info ? `http://127.0.0.1:${info.port}/avatar-pack/${encodeURIComponent(packId)}/${encodeURI(clean)}?token=${encodeURIComponent(info.token)}` : '';
+    const encodedPath = filename
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .split('/')
+      .filter(Boolean)
+      .map(seg => encodeURIComponent(seg))
+      .join('/');
+    return info ? `http://127.0.0.1:${info.port}/avatar-pack-t/${encodeURIComponent(info.token)}/${encodeURIComponent(packId)}/${encodedPath}` : '';
+  }
+  cubismCoreUrl(): string {
+    const info = useApp.getState().info;
+    return info ? `http://127.0.0.1:${info.port}/avatar-runtime/live2dcubismcore.min.js?token=${encodeURIComponent(info.token)}` : '';
+  }
+  async importAvatarZip(
+    zipBlob: Blob,
+    opts: { name: string; kind: 'live2d' | 'vrm'; scale: number; packId?: string },
+  ): Promise<void> {
+    const info = useApp.getState().info;
+    if (!info) throw new Error('SillyCompanion is disconnected. Wait for the local sidecar.');
+    const params = new URLSearchParams({
+      token: info.token,
+      name: opts.name,
+      kind: opts.kind,
+      scale: String(opts.scale),
+    });
+    if (opts.packId) params.set('pack_id', opts.packId);
+    const resp = await fetch(`http://127.0.0.1:${info.port}/avatar-pack/import-zip?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: zipBlob,
+    });
+    if (!resp.ok) {
+      let message = `Import failed (HTTP ${resp.status})`;
+      try {
+        const body = (await resp.json()) as { detail?: unknown };
+        if (typeof body.detail === 'string' && body.detail) message = body.detail;
+      } catch {
+        /* ignore non-JSON errors */
+      }
+      throw new Error(message);
+    }
+  }
+  async importTtsFiles(
+    files: File[],
+    opts: { name: string; engine: 'auto' | 'piper_onnx' | 'kokoro_onnx' | 'gpt_sovits_ref'; voice?: string; promptText?: string; lang?: string },
+  ): Promise<string> {
+    const info = useApp.getState().info;
+    if (!info) throw new Error('SillyCompanion is disconnected. Wait for the local sidecar.');
+    if (files.length === 0) throw new Error('Select at least one TTS model file.');
+    let modelId = '';
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const params = new URLSearchParams({
+        token: info.token,
+        filename: file.name,
+        name: opts.name,
+        engine: opts.engine,
+        activate: String(i === files.length - 1),
+      });
+      if (opts.voice) params.set('voice', opts.voice);
+      if (opts.promptText) params.set('prompt_text', opts.promptText);
+      if (opts.lang) params.set('lang', opts.lang);
+      if (modelId) params.set('model_id', modelId);
+      const resp = await fetch(`http://127.0.0.1:${info.port}/tts-model/import?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+      if (!resp.ok) {
+        let message = `TTS import failed (HTTP ${resp.status})`;
+        try {
+          const body = (await resp.json()) as { detail?: unknown };
+          if (typeof body.detail === 'string' && body.detail) message = body.detail;
+        } catch {
+          /* ignore non-JSON errors */
+        }
+        throw new Error(message);
+      }
+      const data = (await resp.json()) as { model?: { id?: string } };
+      if (!modelId && data.model?.id) modelId = data.model.id;
+    }
+    return modelId;
   }
   generatedUrl(pathOrName: string): string {
     const info = useApp.getState().info;

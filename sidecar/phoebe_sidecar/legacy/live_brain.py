@@ -181,6 +181,7 @@ class LiveBrain(QObject):
     mic_status_changed = pyqtSignal(bool, str)
     action_performed = pyqtSignal(str, bool)  # description, ok
     user_turn_done = pyqtSignal(str)  # final text of what the user said
+    finished = pyqtSignal()
 
     def __init__(
         self,
@@ -201,6 +202,7 @@ class LiveBrain(QObject):
         self._frame_event = threading.Event()
         self._tool_tasks: set[Any] = set()
         self._notes_ok = True
+        self.allow_model_fallback = True
         self.vision_tool: Any = None  # callable(question) -> dict, e.g. ScreenAnalyst.ask
         # extra (declarations, handler(name, args) -> dict | None) pairs, e.g. the OpenClaw bridge
         self.extra_tools: list[tuple[list[dict[str, Any]], Any]] = []
@@ -263,7 +265,7 @@ class LiveBrain(QObject):
 
     def send_text(self, text: str) -> None:
         """Send a text cue (typed message, app switch, poke...) that Phoebe answers aloud."""
-        clean = re.sub(r"\s+", " ", text or "").strip()
+        clean = (text or "").strip()
         if clean:
             self._outbox.put(("text", clean))
 
@@ -326,6 +328,10 @@ class LiveBrain(QObject):
             def __init__(self) -> None:
                 self._mic_stream = None
                 self._audio_queue = self
+                self._state_lock = threading.Lock()
+                self._ptt_active = False
+                self._ptt_capture_lock = threading.Lock()
+                self._ptt_chunks: list[np.ndarray] = []
 
             def put(self, chunk: np.ndarray) -> None:  # queue-like for VoiceEngine helper
                 put(chunk)
@@ -357,12 +363,16 @@ class LiveBrain(QObject):
         except Exception as exc:
             logger.warning("Speaker stream failed: %s", exc)
             self.error_occurred.emit(f"Speaker output failed: {exc}")
-        self._open_mic()
         try:
+            self._open_mic()
             asyncio.run(self._run_forever())
         except Exception as exc:
-            logger.exception("Live brain crashed: %s", exc)
-            self.error_occurred.emit(f"Live voice crashed: {exc}")
+            logger.warning("Live voice crashed (%s)", type(exc).__name__)
+            self.error_occurred.emit(f"Live voice crashed ({type(exc).__name__}).")
+        finally:
+            self._close_mic()
+            self._player.stop()
+            self.finished.emit()
 
     def _config(self) -> Any:
         from google.genai import types
@@ -403,7 +413,9 @@ class LiveBrain(QObject):
     async def _preflight(self, client: Any) -> bool:
         """Check the key and pick an available live model, with clear error messages."""
         self.status_changed.emit("Checking Gemini API key...")
-        candidates = [self._model] + [m for m in FALLBACK_MODELS if m != self._model]
+        candidates = [self._model]
+        if self.allow_model_fallback:
+            candidates.extend(m for m in FALLBACK_MODELS if m != self._model)
         last = ""
         for model in candidates:
             try:

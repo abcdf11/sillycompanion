@@ -156,6 +156,40 @@ start a new conversation while preserving history; `/walk` calls the renderer/ph
 adapter. `/check-screen` goes through the permission broker. ST script expressions and
 HTML are not evaluated: card/message text is rendered as React text nodes.
 
+## Themes (SillyTavern JSON & CSS runtime)
+
+Reference: `public/scripts/power-user.js` (`main_text_color` / `applyThemeColor` / `applyTheme` /
+`getThemeObject` around lines 140–178, 960–1320, 2450–2595), `public/style.css` (`:root`
+`--SmartTheme*` custom properties near lines 70–140), and `default/content/themes/*.json`
+at commit `82b64a45c34facbc98ff4b9f33c067d3ccab6a17`.
+
+Implemented independently in `sidecar/phoebe_sidecar/themes.py`, SQLite `themes` table (`store.py`),
+`sidecar/phoebe_sidecar/app.py` (`theme.import`, `theme.save`, `theme.apply`, `theme.delete`,
+`theme.export`, `theme.reset`), `apps/desktop/src/lib/themeRuntime.ts`, and `ThemePanel.tsx`:
+
+- **JSON Theme Schema:** Imports, customizes, persists, and exports standard SillyTavern `.json`
+  themes with all 10 `--SmartTheme*` color variables (`--SmartThemeBodyColor`,
+  `--SmartThemeEmColor`, `--SmartThemeUnderlineColor`, `--SmartThemeQuoteColor`,
+  `--SmartThemeBlurTintColor`, `--SmartThemeChatTintColor`, `--SmartThemeUserMesBlurTintColor`,
+  `--SmartThemeBotMesBlurTintColor`, `--SmartThemeShadowColor`, `--SmartThemeBorderColor`),
+  layout fields (`font_scale`, `blur_strength`, `shadow_width`, `chat_width`, `chat_display`
+  `0=Default` / `1=Bubbles` / `2=Document`, `avatar_style` `0=Round` / `1=Rectangular` /
+  `2=Square` / `3=Rounded`, `fast_ui_mode`, `noShadows`, `waifuMode`), and unknown ST fields
+  preserved on export round-trip.
+- **Selector Compatibility Hooks (Studio-only):** `StudioWindow` exposes `#sheld`, `#chat`,
+  `.mes` (`is_user="true|false"`), `.mesAvatarWrapper`, `.avatar`, `.mes_block`, `.ch_name`,
+  `.name_text`, `.mes_text`, `#send_form`, and `#send_textarea`, plus matching `body` classes
+  (`bubblechat`, `documentstyle`, `big-avatars`, `square-avatars`, `rounded-avatars`, `noShadows`,
+  `no-blur`). `PetWindow` (`[data-window="pet"]`) is intentionally excluded so desktop click-through
+  and transparent rendering stay intact.
+- **Custom CSS Sanitization & Safety Toggle:** Theme `custom_css` is applied via `textContent`
+  only when `theme_custom_css_enabled` is true. Both backend (`sanitize_custom_css`) and client
+  (`sanitizeClientCustomCss`) strip `@import`/`@charset`, `</style`, `expression(...)`,
+  `javascript:`, `vbscript:`, `-moz-binding`, `behavior:`, `data:image/svg+xml`, and remote
+  `http(s)://` `url(...)` references (loopback and raster `data:image/*;base64,...` stay allowed).
+  Unsupported ST-specific shell widgets (such as MovingUI drag layouts or custom background media
+  overlays) remain out of scope without affecting Studio stability.
+
 ## Desktop and agent work beyond SillyTavern
 
 | Area | Next implementation | Acceptance boundary |

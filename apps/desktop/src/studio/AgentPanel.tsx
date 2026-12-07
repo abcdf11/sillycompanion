@@ -124,7 +124,25 @@ export function AgentPanel({ ready }: { ready: boolean }) {
       </div>
 
       <fieldset>
-        <legend>OpenClaw Computer Agent</legend>
+        <legend>Fast Local PC Actions (Tier 1 · &lt;1s)</legend>
+        <div className="subcard-head">
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              disabled={!ready}
+              checked={settings.pc_control_enabled}
+              onChange={e => patchSetting({ pc_control_enabled: e.target.checked })}
+            />
+            Enable fast local PC actions (Chat &amp; Gemini Live)
+          </label>
+        </div>
+        <p className="muted">
+          Executes quick 1–2 step actions directly on this PC in milliseconds: <code>open_url</code> / YouTube / Google search, direct <code>open_app</code>, <code>media_control</code>, <code>focus_window</code>, <code>click</code>, <code>type_text</code>, <code>press_keys</code>, and <code>scroll</code>. Every privileged action still asks for UI approval while reserving OpenClaw below for larger multi-step tasks.
+        </p>
+      </fieldset>
+
+      <fieldset>
+        <legend>OpenClaw Computer Agent (Tier 2 · Large Multi-Step Tasks)</legend>
         <div className="subcard-head">
           <div>
             <strong>Local OpenClaw gateway</strong>{' '}
@@ -137,7 +155,7 @@ export function AgentPanel({ ready }: { ready: boolean }) {
           </div>
         </div>
         <p className="muted">
-          Let SillyCompanion use your browser, shell, and files through OpenClaw. Works here, via <code>/agent &lt;goal&gt;</code> in chat, or during a Gemini Live voice call. Start your gateway with <code>openclaw --profile phoebe gateway run</code>.
+          Reserved for larger autonomous multi-step jobs (coding, research, multi-page browser workflows, shell &amp; files) through OpenClaw. Works here, via <code>/agent &lt;goal&gt;</code> in chat, or during a Gemini Live voice call. Start your gateway with <code>openclaw --profile phoebe gateway run</code>.
         </p>
         <div className="subcard-head">
           <label className="checkbox-label"><input type="checkbox" checked={settings.openclaw_enabled} onChange={e => patchSetting({ openclaw_enabled: e.target.checked })}/>Enable OpenClaw computer agent</label>
@@ -171,6 +189,9 @@ export function AgentPanel({ ready }: { ready: boolean }) {
 
       <fieldset>
         <legend>MCP servers &amp; tools ({agent.mcp_servers.length} servers · {agent.mcp_tools.length} tools)</legend>
+        <p className="muted">
+          Tip: for fast browser DOM automation without OpenClaw&apos;s gateway latency, add Playwright MCP (command <code>npx</code>, args <code>-y @playwright/mcp@latest</code>).
+        </p>
         {agent.mcp_servers.map(srv => (
           <div key={srv.id} className="subcard">
             <div className="subcard-head">

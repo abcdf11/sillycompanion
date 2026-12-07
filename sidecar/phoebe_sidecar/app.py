@@ -18,15 +18,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
 from . import __version__
 from .agent import AgentRuntime
-from .avatars import BUILTIN_PACK_ID, AvatarPackError, AvatarPackStore
+from .avatars import BUILTIN_PACK_ID, MAX_PACK_BYTES, AvatarPackError, AvatarPackStore
 from .cards import CardError, normalize_card, parse_card_bytes, safe_filename, to_v2, write_png_card
+from .live_profiles import CHAT_VOICE_PROFILE, LiveProfileRef, LiveProfileSave
 from .llm import LlmSettings, friendly_error, request_preview, stream_chat, stream_chat_events, supports_tools
 from .lorebook import ScanContext, evaluate_lorebooks, normalize_book_entries
 from .prompt import (
@@ -50,6 +51,7 @@ from .protocol import (
     AgentVisionCapture,
     AvatarPackRef,
     AvatarPackSave,
+    AvatarCubismCoreUpload,
     CharacterExport,
     CharacterImport,
     CharacterRef,
@@ -66,6 +68,7 @@ from .protocol import (
     ChatRegenerate,
     ChatRename,
     ChatSend,
+    ChatSummarySet,
     ChatSwipe,
     Hello,
     LorebookRef,
@@ -85,6 +88,12 @@ from .protocol import (
     ModelPresetApply,
     PresetExport,
     PresetImport,
+    PresetRef,
+    PresetSave,
+    ThemeExport,
+    ThemeImport,
+    ThemeRef,
+    ThemeSave,
     QuickReplyRef,
     QuickReplySave,
     RegexRef,
@@ -92,14 +101,17 @@ from .protocol import (
     ScriptRun,
     SettingsUpdate,
     TranslateRequest,
+    TtsModelRef,
+    TtsModelRegisterPath,
+    TtsModelTest,
     Envelope,
     CompanionControl,
     ApprovalDecision,
     make,
 )
 from .macro_vars import MacroVariables
-from .memory import EpisodicMemoryStore
-from .presets import export_st_preset, import_st_preset
+from .memory import EpisodicMemoryStore, embed_text
+from .presets import export_st_preset, extract_preset_settings, import_st_preset
 from .privacy import sanitize_window_title
 from .backends import MODEL_PRESETS, PROVIDER_CATALOG, list_backend_models, list_instruct_templates
 from .workbench import (
@@ -111,11 +123,21 @@ from .workbench import (
     search_databank,
     translate_text,
 )
-from .agent.tools import TOOL_USE_GUIDANCE, build_tool_specs, parse_arguments, result_for_model, step_status
+from .agent.fast_pc import FAST_PC_SERVER_ID, build_fast_pc_tool_specs
+from .agent.tools import (
+    OPENCLAW_SERVER_ID,
+    TOOL_USE_GUIDANCE,
+    build_openclaw_tool_specs,
+    build_tool_specs,
+    parse_arguments,
+    result_for_model,
+    step_status,
+)
 from .store import Message, Store
 from .companion import CompanionRuntime
 from .tags import TagStream
-from .voice import list_audio_devices
+from .themes import DEFAULT_THEME_ID, export_st_theme, get_builtin_theme, list_builtin_themes, normalize_st_theme
+from .voice import MAX_TTS_MODEL_BYTES, LocalTtsError, LocalTtsModelStore, list_audio_devices
 
 logger = logging.getLogger("phoebe.sidecar")
 
@@ -170,6 +192,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "lorebook_case_sensitive": False,
     "lorebook_match_whole_words": False,
     "lorebook_use_group_scoring": False,
+    "active_preset_id": "",
+    "lorebook_vector_enabled": False,
+    "lorebook_vector_top_k": 3,
+    "lorebook_vector_threshold": 0.25,
+    "auto_summarize_enabled": False,
+    "auto_summarize_every": 20,
+    "summary_prompt": "Summarize the key events, character relationships, facts, and open plot threads from this conversation so far in concise bullet points. Preserve names, locations, and promises.",
     # prompt manager
     "main_prompt": PromptSettings().main_prompt,
     "jailbreak_prompt": "",
@@ -202,6 +231,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "pc_control_enabled": False,
     "legacy_persona_enabled": True,
     "gemini_api_key": "",
+    "live_profile_id": "",
+    "live_profiles": [],
     "live_model": "gemini-2.5-flash-native-audio-preview-12-2025",
     "live_voice": "Leda",
     "live_auto_start": False,
@@ -231,6 +262,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "translate_api_key": "",
     "translate_target_lang": "en",
     "ui_language": "en",
+    "active_theme_id": DEFAULT_THEME_ID,
+    "theme_custom_css_enabled": True,
+    "local_tts_model_id": "",
+    "local_tts_speed": 1.0,
 }
 SECRET_KEYS = {
     "api_key",
@@ -244,12 +279,18 @@ SECRET_KEYS = {
 }
 GLOBAL_VARIABLES_KEY = "global_variables"
 MAX_TOOL_STEPS = 6  # model turns that may call tools before it must answer in text
+OPEN_YOUTUBE_REQUEST = re.compile(
+    r"(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?open\s+(?:youtube|(?:https?://)?(?:www\.)?youtube\.com/?)"
+    r"(?:\s+in\s+(?:(?:the|my)\s+)?(?:default\s+)?browser)?[.!?]?",
+    re.IGNORECASE,
+)
 
 
 class Hub:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.avatars = AvatarPackStore(store.path.parent / "avatars")
+        self.tts_models = LocalTtsModelStore(store.path.parent / "tts_models")
         self.memory = EpisodicMemoryStore(store.path.parent)
         self.clients: set[WebSocket] = set()
         self.generations: dict[str, asyncio.Event] = {}
@@ -257,6 +298,8 @@ class Hub:
         self.last_prompt: dict[str, dict[str, Any]] = {}
         self.live_messages: dict[str, dict[str, Any]] = {}
         self.active_window = ""
+        self._lore_embed_cache: dict[tuple[str, str], list[float]] = {}
+        self._summarizing: set[str] = set()
         self.companion = CompanionRuntime(self)
         self.agent = AgentRuntime(self)
 
@@ -281,6 +324,11 @@ class Hub:
         s.pop(GLOBAL_VARIABLES_KEY, None)  # macro state, not a UI setting
         for k in SECRET_KEYS:
             s[k] = bool(s.get(k))  # never send secrets to the UI, only whether one is set
+        s["live_profiles"] = [
+            {**{k: profile[k] for k in ("id", "name", "protocol", "model", "voice", "endpoint")},
+             "has_api_key": bool(profile.get("api_key"))}
+            for profile in s["live_profiles"]
+        ]
         return s
 
     def active_character_id(self) -> str | None:
@@ -292,6 +340,7 @@ class Hub:
 
     def chat_view(self, chat_id: str) -> dict[str, Any]:
         meta = self.store.get_chat(chat_id) or {}
+        chat_meta = self.store.get_chat_meta(chat_id)
         return {
             "id": chat_id,
             "character_id": meta.get("character_id") or self.store.chat_character(chat_id),
@@ -299,6 +348,8 @@ class Hub:
             "parent_chat_id": meta.get("parent_chat_id"),
             "branch_message_id": meta.get("branch_message_id"),
             "branch_swipe_index": meta.get("branch_swipe_index"),
+            "summary": str(chat_meta.get("summary") or ""),
+            "summary_through_ordinal": int(chat_meta.get("summary_through_ordinal") or 0),
             "messages": [self.live_messages.get(m.id, m.view()) for m in self.store.messages(chat_id)],
         }
 
@@ -332,6 +383,9 @@ class Hub:
             self.save_variables(chat_id, ctx.variables)  # type: ignore[arg-type]
         return chat_id
 
+    def list_all_themes(self) -> list[dict[str, Any]]:
+        return [*list_builtin_themes(), *self.store.list_themes()]
+
     def workbench_view(self) -> dict[str, Any]:
         return {
             "providers": PROVIDER_CATALOG,
@@ -341,6 +395,9 @@ class Hub:
             "quick_replies": self.store.list_quick_replies(),
             "groups": self.store.list_groups(),
             "databank_docs": self.store.list_databank_docs(include_chunks=False),
+            "saved_presets": self.store.list_presets(),
+            "themes": self.list_all_themes(),
+            "tts_models": self.tts_models.list_models(),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -356,6 +413,7 @@ class Hub:
             "chats": self.store.list_chats(cid) if cid else [],
             "lorebooks": self.store.list_lorebooks(),
             "avatar_packs": self.avatars.list_packs(),
+            "cubism_core_installed": self.avatars.has_cubism_core(),
             "agent": self.agent.view(),
             "generating_chat_ids": list(self.generations),
             "companion": self.companion.view(),
@@ -419,21 +477,80 @@ class Hub:
         target: Message | None = None,
         cue: str | None = None,
         speaker_id: str | None = None,
+        open_youtube: bool = False,
     ) -> None:
         async def run() -> None:
             try:
-                await self.generate(chat_id, cancel, target, cue=cue, speaker_id=speaker_id)
+                if open_youtube:
+                    await self._open_youtube(chat_id, cancel)
+                else:
+                    await self.generate(chat_id, cancel, target, cue=cue, speaker_id=speaker_id)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Generation task failed")
                 await self.broadcast("chat.error", {"chat_id": chat_id, "message": "Generation failed. Check your model settings and retry."})
             finally:
-                self.generations.pop(chat_id, None)
-                self.live_messages = {mid: view for mid, view in self.live_messages.items() if view["chat_id"] != chat_id}
+                current = self.generations.get(chat_id)
+                if current is cancel:
+                    self.generations.pop(chat_id, None)
+                if current is None or current is cancel:
+                    self.live_messages = {mid: view for mid, view in self.live_messages.items() if view["chat_id"] != chat_id}
         task = asyncio.create_task(run())
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+
+    async def try_open_youtube(self, chat_id: str, text: str, rid: str | None = None) -> bool:
+        if not OPEN_YOUTUBE_REQUEST.fullmatch(text.strip()):
+            return False
+        cancel = self.reserve(chat_id)
+        self.agent.note_user_activity()
+        message = self.store.add_message(chat_id, "user", text)
+        await self.broadcast("chat.message", {"chat_id": chat_id, "message": message.view()}, rid)
+        self.launch(chat_id, cancel, open_youtube=True)
+        return True
+
+    async def _open_youtube(self, chat_id: str, cancel: asyncio.Event) -> None:
+        if not self.settings().get("pc_control_enabled"):
+            text = "Enable Fast local PC actions in Agent & MCP, then ask me to open YouTube again."
+            message = self.store.add_message(chat_id, "assistant", text)
+            self.generations.pop(chat_id, None)
+            await self.broadcast("chat.done", {"chat_id": chat_id, "message": message.view(), "stopped": False})
+            await self.companion.on_reply(text, chat_id)
+            return
+
+        message = self.store.add_message(chat_id, "assistant", "")
+        await self.broadcast("chat.message", {"chat_id": chat_id, "message": message.view(), "streaming": True})
+        args = {"url_or_search": "", "site": "youtube"}
+        task_id = self.store.create_agent_task("fast_pc", "Open YouTube")
+        try:
+            result = await self.agent.fast_pc.execute_tool("open_url", args, task_id=task_id, cancel=cancel)
+        except asyncio.CancelledError:
+            self.store.update_agent_task(task_id, "denied", "Opening YouTube was cancelled.")
+            self.store.delete_message(message.id)
+            raise
+        except Exception:
+            logger.exception("Opening YouTube failed")
+            result = {"allowed": True, "is_error": True, "error": "I couldn't open the default browser."}
+
+        stopped = cancel.is_set() and not result.get("allowed")
+        if not result.get("allowed"):
+            status, task_status = ("stopped" if stopped else "denied"), "denied"
+            text = "Opening YouTube was cancelled." if stopped else "YouTube was not opened. The action was denied, expired, or disabled."
+        elif result.get("is_error") or result.get("error"):
+            status, task_status = "error", "failed"
+            text = str(result.get("error") or "I couldn't open the default browser.")
+        else:
+            status, task_status = "done", "completed"
+            text = "Opened YouTube in your default browser."
+        self.store.update_agent_task(task_id, task_status, text)
+        await self.agent.publish()
+        step = {"id": task_id, "tool": "fast_pc.open_url", "arguments": json.dumps(args), "status": status, "preview": text}
+        final = self.store.set_swipe(message.id, 0, text, {"tool_steps": [step]})
+        self.generations.pop(chat_id, None)
+        await self.broadcast("chat.done", {"chat_id": chat_id, "message": final.view(), "stopped": stopped})
+        if not stopped:
+            await self.companion.on_reply(text, chat_id)
 
     def require_chat(self, chat_id: str, message_id: str | None = None) -> Message | None:
         if self.store.chat_character(chat_id) is None:
@@ -446,6 +563,100 @@ class Hub:
                 raise KeyError("Message does not belong to this chat.")
             return message
         return None
+
+    def evaluate_lore_for_chat(
+        self,
+        chat_id: str,
+        *,
+        card: dict[str, Any] | None = None,
+        history_texts: list[str] | None = None,
+        pctx: PromptContext | None = None,
+        model: str | None = None,
+        persist_timed_state: bool = True,
+    ) -> tuple[Any, list[Any]]:
+        """Evaluate enabled global + card lorebooks for ``chat_id`` and optionally persist timed state."""
+        from .lorebook import ScanContext, evaluate_lorebooks, normalize_book_entries
+        from .prompt import substitute_macros
+
+        s = self.settings()
+        if card is None:
+            char_id = self.store.chat_character(chat_id)
+            found = self.store.get_character(char_id) if char_id else None
+            card = found[0] if found else None
+        if card is None:
+            return evaluate_lorebooks([], ScanContext(chat_messages=[])), []
+
+        if pctx is None:
+            pctx = self.prompt_context(card, chat_id, self.load_variables(chat_id))
+
+        if history_texts is None:
+            regex_scripts = self.store.list_regex_scripts()
+            all_msgs = self.store.messages(chat_id)[-int(s.get("max_history_messages") or 40) :]
+            ui_msgs = [m for m in all_msgs if m.role in ("user", "assistant")]
+            total_h = len(ui_msgs)
+            history_texts = [
+                apply_regex_scripts(m.text, regex_scripts, "prompt", depth=total_h - 1 - idx)
+                for idx, m in enumerate(ui_msgs)
+            ]
+
+        lore_entries: list[Any] = []
+        for lb_sum in self.store.list_lorebooks():
+            if not lb_sum.get("enabled"):
+                continue
+            lb = self.store.get_lorebook(lb_sum["id"])
+            if lb is not None:
+                lore_entries.extend(normalize_book_entries(lb["book"], world_name=lb["name"]))
+        char_book = card.get("data", {}).get("character_book")
+        if isinstance(char_book, dict):
+            lore_entries.extend(normalize_book_entries(char_book, world_name=f"card:{card['data']['name']}"))
+
+        chat_meta = self.store.get_chat_meta(chat_id)
+        vector_enabled = bool(s.get("lorebook_vector_enabled", False))
+        embed_model = str(s.get("memory_embedding_model") or "")
+        embed_api_base = str(s.get("api_base") or "")
+        embed_api_key = str(s.get("api_key") or "")
+
+        def _cached_lore_embed(txt: str) -> list[float]:
+            clean = (txt or "").strip()
+            key = (embed_model, clean)
+            cached = self._lore_embed_cache.get(key)
+            if cached is not None:
+                return cached
+            vec = embed_text(clean, model=embed_model, api_base=embed_api_base, api_key=embed_api_key)
+            if len(self._lore_embed_cache) >= 512:
+                self._lore_embed_cache.clear()
+            self._lore_embed_cache[key] = vec
+            return vec
+
+        scan_ctx = ScanContext(
+            chat_messages=history_texts,
+            global_scan_depth=int(s.get("lorebook_scan_depth") or 4),
+            budget_tokens=int(s.get("lorebook_budget_tokens") or 0),
+            recursive=bool(s.get("lorebook_recursive", True)),
+            case_sensitive=bool(s.get("lorebook_case_sensitive", False)),
+            match_whole_words=bool(s.get("lorebook_match_whole_words", False)),
+            use_group_scoring=bool(s.get("lorebook_use_group_scoring", False)),
+            model=model if model is not None else str(s.get("model") or ""),
+            persona_description=pctx.persona,
+            char_description=pctx.description,
+            char_personality=pctx.personality,
+            char_depth_prompt=str((pctx.depth_prompt or {}).get("prompt", "")),
+            scenario=pctx.scenario,
+            creator_notes=str(card.get("data", {}).get("creator_notes", "")),
+            timed_state=chat_meta.get("timed_state") if isinstance(chat_meta.get("timed_state"), dict) else {},
+            macro_sub=lambda t: substitute_macros(t, pctx),
+            vector_enabled=vector_enabled,
+            vector_top_k=int(s.get("lorebook_vector_top_k") or 3),
+            vector_threshold=float(s.get("lorebook_vector_threshold") or 0.25),
+            embed_fn=_cached_lore_embed if vector_enabled else None,
+        )
+        lore_result = evaluate_lorebooks(lore_entries, scan_ctx)
+        if persist_timed_state and lore_entries:
+            chat_meta["timed_state"] = lore_result.next_timed_state
+            self.store.set_chat_meta(chat_id, chat_meta)
+        if persist_timed_state and pctx.variables is not None:
+            self.save_variables(chat_id, pctx.variables)  # type: ignore[arg-type]
+        return lore_result, lore_entries
 
     async def generate(
         self,
@@ -482,41 +693,13 @@ class Hub:
             history.append({"role": m.role, "content": content})
         pctx = self.prompt_context(card, chat_id, self.load_variables(chat_id))
 
-        # Evaluate active global lorebooks + character embedded lorebook
-        lore_entries = []
-        for lb_sum in self.store.list_lorebooks():
-            if not lb_sum.get("enabled"):
-                continue
-            lb = self.store.get_lorebook(lb_sum["id"])
-            if lb is not None:
-                lore_entries.extend(normalize_book_entries(lb["book"], world_name=lb["name"]))
-        char_book = card.get("data", {}).get("character_book")
-        if isinstance(char_book, dict):
-            lore_entries.extend(normalize_book_entries(char_book, world_name=f"card:{card['data']['name']}"))
-
-        chat_meta = self.store.get_chat_meta(chat_id)
-        scan_ctx = ScanContext(
-            chat_messages=[h["content"] for h in history],
-            global_scan_depth=int(s.get("lorebook_scan_depth") or 4),
-            budget_tokens=int(s.get("lorebook_budget_tokens") or 0),
-            recursive=bool(s.get("lorebook_recursive", True)),
-            case_sensitive=bool(s.get("lorebook_case_sensitive", False)),
-            match_whole_words=bool(s.get("lorebook_match_whole_words", False)),
-            use_group_scoring=bool(s.get("lorebook_use_group_scoring", False)),
-            model=str(s.get("model") or ""),
-            persona_description=pctx.persona,
-            char_description=pctx.description,
-            char_personality=pctx.personality,
-            char_depth_prompt=str((pctx.depth_prompt or {}).get("prompt", "")),
-            scenario=pctx.scenario,
-            creator_notes=str(card.get("data", {}).get("creator_notes", "")),
-            timed_state=chat_meta.get("timed_state") if isinstance(chat_meta.get("timed_state"), dict) else {},
-            macro_sub=lambda t: substitute_macros(t, pctx),
+        lore_result, _lore_entries = self.evaluate_lore_for_chat(
+            chat_id,
+            card=card,
+            history_texts=[h["content"] for h in history],
+            pctx=pctx,
+            persist_timed_state=(target is None),
         )
-        lore_result = evaluate_lorebooks(lore_entries, scan_ctx)
-        if target is None and lore_entries:
-            chat_meta["timed_state"] = lore_result.next_timed_state
-            self.store.set_chat_meta(chat_id, chat_meta)
 
         mem_hits: list[dict[str, Any]] = []
         episodic_text = ""
@@ -553,7 +736,15 @@ class Hub:
             response_reserve=int(s.get("max_tokens", 400)),
             model=str(s.get("model") or ""),
         )
-        assembly = assemble_prompt(pctx, history, ps, lore=lore_result, episodic_memory=episodic_text)
+        chat_summary = str(self.store.get_chat_meta(chat_id).get("summary") or "")
+        assembly = assemble_prompt(
+            pctx,
+            history,
+            ps,
+            lore=lore_result,
+            episodic_memory=episodic_text,
+            chat_summary=chat_summary,
+        )
         # persist {{setvar}}/{{incvar}}... side effects after the lorebook's own meta write
         self.save_variables(chat_id, pctx.variables)  # type: ignore[arg-type]
         prompt = list(assembly.messages)
@@ -570,13 +761,24 @@ class Hub:
         tool_note: str | None = None
         if s.get("agent_tool_instructions", True):
             connected = self.agent.mcp.list_tools()
-            if connected and supports_tools(cfg):
-                tool_specs, tool_targets = build_tool_specs(connected)
+            fast_pc_enabled = bool(s.get("pc_control_enabled", False))
+            oc_enabled = bool(s.get("openclaw_enabled", False))
+            if (connected or fast_pc_enabled or oc_enabled) and supports_tools(cfg):
+                if connected:
+                    tool_specs, tool_targets = build_tool_specs(connected)
+                if fast_pc_enabled:
+                    pc_specs, pc_targets = build_fast_pc_tool_specs()
+                    tool_specs.extend(pc_specs)
+                    tool_targets.update(pc_targets)
+                if oc_enabled:
+                    oc_specs, oc_targets = build_openclaw_tool_specs()
+                    tool_specs.extend(oc_specs)
+                    tool_targets.update(oc_targets)
                 prompt.insert(1, PromptMessage("system", TOOL_USE_GUIDANCE, "agentTools"))
-            elif connected:
+            elif connected or fast_pc_enabled or oc_enabled:
                 tool_note = (
-                    f"MCP tools are connected, but the model route '{cfg.model}' does not support tool "
-                    "calling in LiteLLM, so no tools were offered (for Ollama use the ollama_chat/ prefix)."
+                    f"MCP/Fast PC/OpenClaw tools are enabled, but the model route '{cfg.model}' does not support "
+                    "native function calling in LiteLLM, so no tools were offered (for Ollama use ollama_chat/, or use /agent <goal>)."
                 )
         legacy_context = self.companion.persona()
         if legacy_context:
@@ -692,6 +894,61 @@ class Hub:
                 result: dict[str, Any] = {"allowed": True, "error": f"Unknown tool '{call['name']}'."}
             elif arg_error:
                 result = {"allowed": True, "error": arg_error}
+            elif target.server_id == FAST_PC_SERVER_ID:
+                if not agent_task:
+                    agent_task.append(self.store.create_agent_task("chat", "Tool use while chatting"))
+                    await self.agent.publish()
+                job = asyncio.ensure_future(
+                    self.agent.fast_pc.execute_tool(target.tool_name, args or {}, task_id=agent_task[0])
+                )
+                stop_wait = asyncio.ensure_future(cancel.wait())
+                done, _ = await asyncio.wait({job, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+                stop_wait.cancel()
+                if job not in done:
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+                    result = {"allowed": False, "error": "Stopped by the user."}
+                else:
+                    try:
+                        result = job.result()
+                    except Exception as exc:
+                        result = {"allowed": True, "error": str(exc)[:300], "is_error": True}
+            elif target.server_id == OPENCLAW_SERVER_ID:
+                if target.tool_name == "task_status":
+                    st = self.agent.openclaw.live_tool_handler("task_status", {}) or {"ok": True, "status": "idle"}
+                    result = {"allowed": True, "text": json.dumps(st, ensure_ascii=False)}
+                else:
+                    goal = str((args or {}).get("goal") or "").strip()
+                    if not goal:
+                        result = {"allowed": True, "error": "Missing goal for OpenClaw task.", "is_error": True}
+                    else:
+                        ctx_note = f"Active window: {self.active_window}" if self.active_window else ""
+                        job = asyncio.ensure_future(
+                            self.agent.openclaw.execute_task(goal, context=ctx_note, chat_id=None)
+                        )
+                        stop_wait = asyncio.ensure_future(cancel.wait())
+                        done, _ = await asyncio.wait({job, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+                        stop_wait.cancel()
+                        if job not in done:
+                            job.cancel()
+                            await asyncio.gather(job, return_exceptions=True)
+                            result = {"allowed": False, "error": "Stopped by the user."}
+                        else:
+                            try:
+                                oc_res = job.result()
+                            except Exception as exc:
+                                oc_res = {"ok": False, "error": str(exc)[:300]}
+                            err_msg = str(oc_res.get("error") or "")
+                            if oc_res.get("ok"):
+                                result = {"allowed": True, "text": str(oc_res.get("output") or "")}
+                            elif "denied or timed out" in err_msg.lower():
+                                result = {"allowed": False, "error": err_msg}
+                            else:
+                                result = {
+                                    "allowed": True,
+                                    "error": err_msg or str(oc_res.get("output") or "OpenClaw task failed."),
+                                    "is_error": True,
+                                }
             else:
                 if not agent_task:
                     agent_task.append(self.store.create_agent_task("chat", "Tool use while chatting"))
@@ -813,7 +1070,111 @@ class Hub:
                     api_base=str(s.get("api_base") or ""),
                     api_key=str(s.get("api_key") or ""),
                 )
-            await self.companion.on_reply(final.text)
+            await self.companion.on_reply(final.text, chat_id)
+            if s.get("auto_summarize_enabled") and not stopped and target is None and chat_id not in self._summarizing:
+                every = max(4, int(s.get("auto_summarize_every") or 20))
+                meta_now = self.store.get_chat_meta(chat_id)
+                prev_ord = int(meta_now.get("summary_through_ordinal") or 0)
+                unsummarized = [m for m in self.store.messages(chat_id) if m.role in ("user", "assistant") and m.ordinal > prev_ord]
+                if len(unsummarized) >= every:
+                    async def _bg_sum(cid_bg: str = chat_id) -> None:
+                        try:
+                            await self.summarize_chat(cid_bg, manual=False)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.warning("Background chat summarization skipped for %s", cid_bg)
+
+                    bg_task = asyncio.create_task(_bg_sum())
+                    self.tasks.add(bg_task)
+                    bg_task.add_done_callback(self.tasks.discard)
+
+    async def summarize_chat(self, chat_id: str, *, manual: bool = False) -> dict[str, Any]:
+        """Roll older chat turns into a concise persistent summary injected before chat history."""
+        if chat_id in self._summarizing:
+            raise ValueError("Summarization is already running for this chat.")
+        char_id = self.store.chat_character(chat_id)
+        if char_id is None:
+            raise KeyError("Chat not found.")
+        self._summarizing.add(chat_id)
+        try:
+            s = self.settings()
+            found = self.store.get_character(char_id)
+            char_name = str(found[0]["data"].get("name") or "Assistant") if found else "Assistant"
+            user_name = str(s.get("user_name") or "User")
+            ui_msgs = [m for m in self.store.messages(chat_id) if m.role in ("user", "assistant") and m.text.strip()]
+            if not ui_msgs:
+                if manual:
+                    raise ValueError("No conversation messages to summarize yet.")
+                return {"chat_id": chat_id, "summary": "", "summary_through_ordinal": 0}
+
+            chat_meta = self.store.get_chat_meta(chat_id)
+            prev_summary = str(chat_meta.get("summary") or "").strip()
+            prev_ord = int(chat_meta.get("summary_through_ordinal") or 0)
+            every = max(4, int(s.get("auto_summarize_every") or 20))
+            keep_recent = 4 if manual else min(10, max(4, every // 2))
+            cutoff_msgs = ui_msgs[:-keep_recent] if len(ui_msgs) > keep_recent else (ui_msgs if manual else [])
+            if not cutoff_msgs:
+                return {"chat_id": chat_id, "summary": prev_summary, "summary_through_ordinal": prev_ord}
+
+            target_msgs = [m for m in cutoff_msgs if m.ordinal > prev_ord]
+            if not target_msgs:
+                if manual:
+                    target_msgs = cutoff_msgs
+                    prev_summary = ""
+                else:
+                    return {"chat_id": chat_id, "summary": prev_summary, "summary_through_ordinal": prev_ord}
+
+            lines = [f"{user_name if m.role == 'user' else char_name}: {m.text}" for m in target_msgs[-40:]]
+            transcript = "\n".join(lines)[:16000]
+            sys_prompt = str(s.get("summary_prompt") or "").strip() or DEFAULT_SETTINGS["summary_prompt"]
+            user_body = (
+                f"Existing summary:\n{prev_summary}\n\nNew conversation turns to merge in:\n{transcript}"
+                if prev_summary
+                else f"Conversation turns:\n{transcript}"
+            )
+            cfg = LlmSettings.from_settings(s)
+            oc_base = (str(s.get("openclaw_url") or "http://127.0.0.1:18800").strip() or "http://127.0.0.1:18800").rstrip("/")
+            if not cfg.api_key and (
+                "openclaw" in cfg.model.lower() or (cfg.api_base and cfg.api_base.rstrip("/").startswith(oc_base))
+            ):
+                oc_tok = self.agent.openclaw._resolve_token()
+                if oc_tok:
+                    cfg.api_key = oc_tok
+            cfg.max_tokens = min(600, max(120, int(cfg.max_tokens or 400)))
+            cfg.temperature = min(0.5, float(cfg.temperature or 0.5))
+
+            parts: list[str] = []
+            try:
+                async for delta in stream_chat(
+                    cfg,
+                    [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_body},
+                    ],
+                ):
+                    parts.append(delta)
+            except Exception as exc:
+                if manual:
+                    raise ValueError(friendly_error(exc)) from exc
+                logger.warning("Auto-summarization failed (%s): %s", type(exc).__name__, exc)
+                return {"chat_id": chat_id, "summary": prev_summary, "summary_through_ordinal": prev_ord}
+
+            summary_text = "".join(parts).strip()[:20000]
+            if not summary_text:
+                if manual:
+                    raise ValueError("Model returned an empty summary.")
+                return {"chat_id": chat_id, "summary": prev_summary, "summary_through_ordinal": prev_ord}
+
+            last_ord = int(target_msgs[-1].ordinal)
+            chat_meta["summary"] = summary_text
+            chat_meta["summary_through_ordinal"] = last_ord
+            self.store.set_chat_meta(chat_id, chat_meta)
+            payload = {"chat_id": chat_id, "summary": summary_text, "summary_through_ordinal": last_ord}
+            await self.broadcast("chat.summary", payload)
+            return payload
+        finally:
+            self._summarizing.discard(chat_id)
 
     def _drop_swipe(self, message_id: str, index: int) -> Message:
         msg = self.store.get_message(message_id)
@@ -845,7 +1206,7 @@ def create_app(store: Store, token: str) -> FastAPI:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     app = FastAPI(title="SillyCompanion sidecar", version=__version__, lifespan=lifespan)
-    app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET"], allow_headers=[])
+    app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
     app.state.hub = hub
     seed_default_character(store)
 
@@ -886,6 +1247,12 @@ def create_app(store: Store, token: str) -> FastAPI:
                     raise ValueError("Chat not found.")
                 new_id = hub.new_chat(character_id)
                 await hub.broadcast("chat.opened", {"chat": hub.chat_view(new_id)}, rid)
+                return
+            if command == "/summarize":
+                hub.require_chat(chat_id)
+                res = await hub.summarize_chat(chat_id, manual=True)
+                msg = store.add_message(chat_id, "system", f"Updated rolling summary (through turn #{res['summary_through_ordinal']}):\n{res['summary']}")
+                await hub.broadcast("chat.message", {"chat_id": chat_id, "message": msg.view()}, rid)
                 return
             if command in ("/agent", "/task"):
                 hub.require_chat(chat_id)
@@ -995,19 +1362,23 @@ def create_app(store: Store, token: str) -> FastAPI:
             await hub.broadcast("script.result", res, rid)
             return
         hub.companion.subtitle = ""
+        if await hub.try_open_youtube(chat_id, text, rid):
+            return
         hub.agent.note_user_activity()
         text = apply_regex_scripts(text, store.list_regex_scripts(), "user_input", depth=0)
-        if hub.companion.live is not None or hub.companion.web is not None:
+        use_live = hub.companion.live is not None and chat_id == hub.companion.live_chat
+        if use_live or hub.companion.web is not None:
             hub.require_chat(chat_id)
             if hub.companion.web and hub.companion.pending_web:
                 raise ValueError("The website brain is already answering a message.")
+            if use_live:
+                hub.companion.require_live_turn()
             msg = store.add_message(chat_id, "user", text)
-            await hub.broadcast("chat.message", {"chat_id": chat_id, "message": msg.view()}, rid)
-            if hub.companion.live:
-                hub.companion.live_chat = chat_id
-                hub.companion.live.send_text(text)
+            if use_live:
+                hub.companion.send_live_text(chat_id, text)
             else:
                 hub.companion.pending_web[hub.companion.web.ask(text)] = chat_id
+            await hub.broadcast("chat.message", {"chat_id": chat_id, "message": msg.view()}, rid)
             await hub.companion.publish()
             return
         speaker_id: str | None = None
@@ -1100,6 +1471,8 @@ def create_app(store: Store, token: str) -> FastAPI:
     @on("chat.delete_chat", ChatDeleteChat)
     async def _chat_delete_chat(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
         hub.require_chat(p["chat_id"])
+        if p["chat_id"] == hub.companion.live_chat:
+            raise ValueError("End the voice call before deleting its chat.")
         cid = store.chat_character(p["chat_id"])
         if cid is None:
             raise KeyError("Chat not found.")
@@ -1223,6 +1596,7 @@ def create_app(store: Store, token: str) -> FastAPI:
     @on("lorebook.save", LorebookSave)
     async def _lorebook_save(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
         lid = store.save_lorebook(p["name"], p["book"], enabled=p["enabled"], lorebook_id=p.get("lorebook_id"))
+        hub.companion.reset_live_lore_cache()
         lb = store.get_lorebook(lid)
         await hub.broadcast("lorebook.list", {"lorebooks": store.list_lorebooks()}, rid)
         if lb is not None:
@@ -1231,21 +1605,52 @@ def create_app(store: Store, token: str) -> FastAPI:
     @on("lorebook.delete", LorebookRef)
     async def _lorebook_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
         store.delete_lorebook(p["lorebook_id"])
+        hub.companion.reset_live_lore_cache()
         await hub.broadcast("lorebook.list", {"lorebooks": store.list_lorebooks()}, rid)
 
     @on("avatar.list")
     async def _avatar_list(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
-        await hub.send(ws, make("avatar.packs", {"packs": hub.avatars.list_packs()}, rid))
+        await hub.send(
+            ws,
+            make(
+                "avatar.packs",
+                {"packs": hub.avatars.list_packs(), "cubism_core_installed": hub.avatars.has_cubism_core()},
+                rid,
+            ),
+        )
 
     @on("avatar.save_pack", AvatarPackSave)
     async def _avatar_save_pack(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
-        pack = hub.avatars.save_pack(
+        pack = await asyncio.to_thread(
+            hub.avatars.save_pack,
             p["manifest"],
             pack_id=p.get("pack_id"),
             asset_filename=p.get("asset_filename"),
             asset_base64=p.get("asset_base64"),
+            assets=p.get("assets"),
         )
-        await hub.broadcast("avatar.packs", {"packs": hub.avatars.list_packs(), "saved": pack}, rid)
+        await hub.broadcast(
+            "avatar.packs",
+            {
+                "packs": hub.avatars.list_packs(),
+                "saved": pack,
+                "cubism_core_installed": hub.avatars.has_cubism_core(),
+            },
+            rid,
+        )
+
+    @on("avatar.upload_cubism_core", AvatarCubismCoreUpload)
+    async def _avatar_upload_cubism_core(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        try:
+            raw = base64.b64decode(p["data_base64"], validate=True)
+        except (ValueError, TypeError) as exc:
+            raise AvatarPackError(f"Cubism Core payload is not valid base64: {exc}") from exc
+        await asyncio.to_thread(hub.avatars.save_cubism_core, raw)
+        await hub.broadcast(
+            "avatar.packs",
+            {"packs": hub.avatars.list_packs(), "cubism_core_installed": hub.avatars.has_cubism_core()},
+            rid,
+        )
 
     @on("avatar.delete_pack", AvatarPackRef)
     async def _avatar_delete_pack(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
@@ -1253,7 +1658,11 @@ def create_app(store: Store, token: str) -> FastAPI:
         if hub.settings().get("avatar_pack_id") == p["pack_id"]:
             store.update_settings({"avatar_pack_id": BUILTIN_PACK_ID})
             await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
-        await hub.broadcast("avatar.packs", {"packs": hub.avatars.list_packs()}, rid)
+        await hub.broadcast(
+            "avatar.packs",
+            {"packs": hub.avatars.list_packs(), "cubism_core_installed": hub.avatars.has_cubism_core()},
+            rid,
+        )
 
     @on("character.select", CharacterRef)
     async def _select(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
@@ -1288,6 +1697,11 @@ def create_app(store: Store, token: str) -> FastAPI:
         for k in SECRET_KEYS:
             if isinstance(patch.get(k), bool):
                 patch.pop(k)
+        selected = patch.get("live_profile_id", "")
+        if selected not in ("", CHAT_VOICE_PROFILE) and not any(
+            profile["id"] == selected for profile in hub.settings()["live_profiles"]
+        ):
+            raise ValueError("Live model profile not found.")
         store.update_settings(patch)
         if patch.get("pet_blindfold") is True:
             hub.agent.broker.revoke_all_vision()
@@ -1297,9 +1711,35 @@ def create_app(store: Store, token: str) -> FastAPI:
         await hub.companion.configure()
         await hub.agent.publish()
 
+    @on("live.profile.save", LiveProfileSave)
+    async def _live_profile_save(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        profiles = hub.settings()["live_profiles"]
+        existing = next((profile for profile in profiles if profile["id"] == p.get("id")), None)
+        if p.get("id") and existing is None:
+            raise ValueError("Live model profile not found.")
+        profile_id = existing["id"] if existing else secrets.token_hex(12)
+        endpoint = p.get("endpoint", "")
+        key = p.get("api_key")
+        if key is None and existing and existing["protocol"] == p["protocol"] and existing["endpoint"] == endpoint:
+            key = existing.get("api_key")
+        profile = {**p, "id": profile_id, "endpoint": endpoint, "api_key": key or ""}
+        updated = [profile if saved["id"] == profile_id else saved for saved in profiles] if existing else [*profiles, profile]
+        store.update_settings({"live_profiles": updated, "live_profile_id": profile_id})
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("live.profile.delete", LiveProfileRef)
+    async def _live_profile_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        s = hub.settings()
+        profiles = [profile for profile in s["live_profiles"] if profile["id"] != p["id"]]
+        patch = {"live_profiles": profiles}
+        if s["live_profile_id"] == p["id"]:
+            patch["live_profile_id"] = ""
+        store.update_settings(patch)
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
     @on("companion.control", CompanionControl)
     async def _companion(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
-        hub.companion.queue(hub.companion.control(p["action"], p.get("text", "")))
+        hub.companion.queue(hub.companion.control(p["action"], p.get("text", ""), chat_id=p.get("chat_id")))
 
     @on("audio.list_devices")
     async def _audio_list_devices(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
@@ -1434,7 +1874,68 @@ def create_app(store: Store, token: str) -> FastAPI:
         patch = import_st_preset(p["preset"])
         if patch:
             store.update_settings(patch)
+            pname = str(p["preset"].get("name") or "Imported Preset").strip()[:120] or "Imported Preset"
+            pid = store.save_preset(name=pname, data=patch, kind="chat_completion")
+            store.update_settings({"active_preset_id": pid})
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
         await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("preset.save", PresetSave)
+    async def _preset_save(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        data = p.get("data") if isinstance(p.get("data"), dict) and p.get("data") else extract_preset_settings(hub.settings())
+        pid = store.save_preset(
+            name=p["name"],
+            data=data,
+            kind=p.get("kind", "chat_completion"),
+            preset_id=p.get("preset_id"),
+        )
+        store.update_settings({"active_preset_id": pid})
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("preset.apply", PresetRef)
+    async def _preset_apply(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        preset = store.get_preset(p["preset_id"])
+        if preset is None:
+            raise KeyError("Preset not found.")
+        raw_data = preset.get("data") if isinstance(preset.get("data"), dict) else {}
+        patch = {k: v for k, v in raw_data.items() if k in DEFAULT_SETTINGS and k not in SECRET_KEYS}
+        patch["active_preset_id"] = preset["id"]
+        store.update_settings(patch)
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("preset.delete", PresetRef)
+    async def _preset_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.delete_preset(p["preset_id"])
+        if hub.settings().get("active_preset_id") == p["preset_id"]:
+            store.update_settings({"active_preset_id": ""})
+            await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("chat.summarize", ChatOnly)
+    async def _chat_summarize(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        hub.require_chat(p["chat_id"])
+        await hub.summarize_chat(p["chat_id"], manual=True)
+
+    @on("chat.set_summary", ChatSummarySet)
+    async def _chat_set_summary(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        if store.chat_character(p["chat_id"]) is None:
+            raise KeyError("Chat not found.")
+        meta = store.get_chat_meta(p["chat_id"])
+        clean_sum = p["summary"].strip()
+        meta["summary"] = clean_sum
+        if not clean_sum:
+            meta["summary_through_ordinal"] = 0
+        store.set_chat_meta(p["chat_id"], meta)
+        await hub.broadcast(
+            "chat.summary",
+            {
+                "chat_id": p["chat_id"],
+                "summary": clean_sum,
+                "summary_through_ordinal": int(meta.get("summary_through_ordinal") or 0),
+            },
+            rid,
+        )
 
     @on("preset.export", PresetExport)
     async def _preset_export(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
@@ -1445,6 +1946,100 @@ def create_app(store: Store, token: str) -> FastAPI:
             ws,
             make("preset.exported", {"filename": fname, "data_base64": base64.b64encode(raw).decode("ascii")}, rid),
         )
+
+    @on("theme.import", ThemeImport)
+    async def _theme_import(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        raw_filename = str(p.get("filename") or "").strip()
+        fallback_name = Path(raw_filename).stem if raw_filename else "Imported Theme"
+        data, _warnings = normalize_st_theme(p["theme"], fallback_name=fallback_name)
+        tid = store.save_theme(name=str(data["name"]), data=data)
+        store.update_settings({"active_theme_id": tid})
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("theme.save", ThemeSave)
+    async def _theme_save(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        req_id = p.get("theme_id")
+        target_id = None if (not req_id or str(req_id).startswith("builtin-")) else str(req_id)
+        data, _warnings = normalize_st_theme(p["data"], fallback_name=p["name"])
+        data["name"] = str(p["name"]).strip()[:120] or str(data["name"])
+        tid = store.save_theme(name=data["name"], data=data, theme_id=target_id)
+        store.update_settings({"active_theme_id": tid})
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("theme.apply", ThemeRef)
+    async def _theme_apply(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        tid = p["theme_id"]
+        theme = get_builtin_theme(tid) or store.get_theme(tid)
+        if theme is None:
+            raise KeyError("Theme not found.")
+        store.update_settings({"active_theme_id": tid})
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("theme.delete", ThemeRef)
+    async def _theme_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        tid = p["theme_id"]
+        if get_builtin_theme(tid) is not None:
+            raise ValueError("Built-in themes cannot be deleted.")
+        store.delete_theme(tid)
+        if hub.settings().get("active_theme_id") == tid:
+            store.update_settings({"active_theme_id": DEFAULT_THEME_ID})
+            await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("theme.reset")
+    async def _theme_reset(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        store.update_settings({"active_theme_id": DEFAULT_THEME_ID})
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("theme.export", ThemeExport)
+    async def _theme_export(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        tid = str(p.get("theme_id") or hub.settings().get("active_theme_id") or DEFAULT_THEME_ID)
+        theme = get_builtin_theme(tid) or store.get_theme(tid) or get_builtin_theme(DEFAULT_THEME_ID)
+        assert theme is not None
+        exported = export_st_theme(theme["data"], name=theme["name"])
+        fname = safe_filename(str(exported.get("name") or "theme")) + ".st-theme.json"
+        raw = json.dumps(exported, ensure_ascii=False, indent=2).encode("utf-8")
+        await hub.send(
+            ws,
+            make("theme.exported", {"filename": fname, "data_base64": base64.b64encode(raw).decode("ascii")}, rid),
+        )
+
+    @on("tts.register_path", TtsModelRegisterPath)
+    async def _tts_register_path(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        try:
+            saved = await asyncio.to_thread(
+                hub.tts_models.register_local_path,
+                model_path=p["model_path"],
+                name=p.get("name", ""),
+                engine=p.get("engine", "auto"),
+                config_path=p.get("config_path", ""),
+                voices_path=p.get("voices_path", ""),
+                voice=p.get("voice", ""),
+                prompt_text=p.get("prompt_text", ""),
+                lang=p.get("lang", "en"),
+            )
+        except LocalTtsError as exc:
+            raise ValueError(str(exc)) from exc
+        store.update_settings({"tts_provider": "local", "local_tts_model_id": saved["id"]})
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+        await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+
+    @on("tts.delete", TtsModelRef)
+    async def _tts_delete(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        mid = p["model_id"]
+        await asyncio.to_thread(hub.tts_models.delete_model, mid)
+        if hub.settings().get("local_tts_model_id") == mid:
+            remaining = hub.tts_models.list_models()
+            next_id = remaining[0]["id"] if remaining else ""
+            store.update_settings({"local_tts_model_id": next_id})
+            await hub.broadcast("settings.changed", {"settings": hub.public_settings()}, rid)
+        await hub.broadcast("workbench.state", hub.workbench_view(), rid)
+
+    @on("tts.test", TtsModelTest)
+    async def _tts_test(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        hub.companion.voice_manager.speak(p["text"], hub.settings())
 
     @on("memory.list", MemoryList)
     async def _memory_list(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
@@ -1803,6 +2398,103 @@ def create_app(store: Store, token: str) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Not found") from exc
         return Response(content=content, media_type=media_type, headers={"Cache-Control": "private, max-age=60", "Referrer-Policy": "no-referrer"})
+
+    @app.get("/avatar-pack-t/{auth_token}/{pack_id}/{filename:path}")
+    async def avatar_pack_asset_path_auth(auth_token: str, pack_id: str, filename: str) -> Response:
+        _auth(auth_token)
+        try:
+            content, media_type = hub.avatars.read_asset(pack_id, filename)
+        except AvatarPackError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        return Response(content=content, media_type=media_type, headers={"Cache-Control": "private, max-age=60", "Referrer-Policy": "no-referrer"})
+
+    @app.get("/avatar-runtime/live2dcubismcore.min.js")
+    async def avatar_cubism_core(token_q: str = Query("", alias="token")) -> Response:
+        _auth(token_q)
+        try:
+            content = hub.avatars.read_cubism_core()
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Cubism Core not installed") from exc
+        return Response(content=content, media_type="application/javascript", headers={"Cache-Control": "private, max-age=60", "Referrer-Policy": "no-referrer"})
+
+    @app.post("/avatar-pack/import-zip")
+    async def avatar_import_zip(
+        request: Request,
+        token_q: str = Query("", alias="token"),
+        name: str = Query(..., min_length=1, max_length=120),
+        kind: str = Query("live2d"),
+        scale: float = Query(1.0, ge=0.25, le=2.5),
+        pack_id: str | None = Query(None),
+    ) -> dict[str, Any]:
+        _auth(token_q)
+        body = await request.body()
+        if len(body) > MAX_PACK_BYTES:
+            raise HTTPException(status_code=413, detail="Avatar archive exceeds the 80 MiB limit.")
+        try:
+            pack = await asyncio.to_thread(
+                hub.avatars.save_zip_pack,
+                {"name": name, "kind": kind, "scale": scale},
+                body,
+                pack_id,
+            )
+        except AvatarPackError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        packs = hub.avatars.list_packs()
+        cubism = hub.avatars.has_cubism_core()
+        await hub.broadcast("avatar.packs", {"packs": packs, "saved": pack, "cubism_core_installed": cubism})
+        return {"ok": True, "pack": pack, "packs": packs, "cubism_core_installed": cubism}
+
+    @app.post("/tts-model/import")
+    async def tts_model_import(
+        request: Request,
+        token_q: str = Query("", alias="token"),
+        filename: str = Query(..., min_length=1, max_length=255),
+        name: str = Query("", max_length=120),
+        engine: str = Query("auto"),
+        voice: str = Query("", max_length=200),
+        prompt_text: str = Query("", max_length=2000),
+        lang: str = Query("en", max_length=40),
+        model_id: str | None = Query(None, max_length=128),
+        activate: bool = Query(True),
+    ) -> dict[str, Any]:
+        _auth(token_q)
+        body = await request.body()
+        if len(body) > MAX_TTS_MODEL_BYTES:
+            raise HTTPException(status_code=413, detail="Local TTS file exceeds the 512 MiB limit.")
+        try:
+            if filename.lower().endswith(".zip") and not model_id:
+                saved = await asyncio.to_thread(
+                    hub.tts_models.import_zip,
+                    body,
+                    name=name,
+                    engine=engine,
+                    voice=voice,
+                    prompt_text=prompt_text,
+                    lang=lang,
+                    model_id=model_id,
+                )
+            else:
+                saved = await asyncio.to_thread(
+                    hub.tts_models.import_files,
+                    [(Path(filename.replace("\\", "/")).name, body)],
+                    name=name,
+                    engine=engine,
+                    voice=voice,
+                    prompt_text=prompt_text,
+                    lang=lang,
+                    model_id=model_id,
+                    append=bool(model_id),
+                )
+        except LocalTtsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if activate:
+            store.update_settings({"tts_provider": "local", "local_tts_model_id": saved["id"]})
+            await hub.broadcast("settings.changed", {"settings": hub.public_settings()})
+        await hub.broadcast("workbench.state", hub.workbench_view())
+        return {"ok": True, "model": saved, "models": hub.tts_models.list_models()}
 
     @app.get("/generated/{filename}")
     async def generated_image_asset(filename: str, token_q: str = Query("", alias="token")) -> Response:

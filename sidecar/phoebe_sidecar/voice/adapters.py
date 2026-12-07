@@ -1,9 +1,12 @@
-"""Modular TTS provider adapters: Edge TTS, Kokoro, ElevenLabs, and GPT-SoVITS."""
+"""Modular TTS provider adapters: Edge TTS, Kokoro, ElevenLabs, GPT-SoVITS, and local models."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import shutil
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .local_models import LocalTtsModelStore
 from .visemes import clean_speech_text, estimate_timed_visemes, visemes_from_alignment
 
 
@@ -135,7 +139,7 @@ async def _synth_elevenlabs(text: str, settings: dict[str, Any], out_dir: Path) 
 
     api_key = str(settings.get("elevenlabs_api_key") or "").strip()
     if not api_key:
-        raise ValueError("Set your ElevenLabs API key in Desktop companion voice settings.")
+        raise ValueError("Set your ElevenLabs API key in Model & prompts voice settings.")
     voice_id = str(settings.get("elevenlabs_voice_id") or "21m00Tcm4TlvDq8ikWAM").strip() or "21m00Tcm4TlvDq8ikWAM"
     model_id = str(settings.get("elevenlabs_model_id") or "eleven_flash_v2_5").strip() or "eleven_flash_v2_5"
     out_path = out_dir / f"tts_{uuid.uuid4().hex}.mp3"
@@ -189,7 +193,7 @@ async def _synth_gpt_sovits(text: str, settings: dict[str, Any], out_dir: Path) 
     url = (str(settings.get("gpt_sovits_url") or "http://127.0.0.1:9880").strip() or "http://127.0.0.1:9880").rstrip("/")
     ref_audio = str(settings.get("gpt_sovits_ref_audio") or "").strip()
     if not ref_audio:
-        raise ValueError("Set GPT-SoVITS reference audio path in Desktop companion voice settings.")
+        raise ValueError("Set GPT-SoVITS reference audio path in Model & prompts voice settings.")
     prompt_text = str(settings.get("gpt_sovits_prompt_text") or "").strip()
     lang = str(settings.get("gpt_sovits_lang") or "en").strip() or "en"
     out_path = out_dir / f"tts_{uuid.uuid4().hex}.wav"
@@ -231,13 +235,158 @@ async def _synth_gpt_sovits(text: str, settings: dict[str, Any], out_dir: Path) 
     )
 
 
-async def synthesize_tts(text: str, settings: dict[str, Any], out_dir: Path) -> TtsResult:
+def _write_pcm16_wav(out_path: Path, samples: Any, sample_rate: int) -> None:
+    import numpy as np
+
+    arr = np.asarray(samples, dtype=np.float32)
+    arr = np.clip(arr, -1.0, 1.0)
+    pcm = (arr * 32767.0).astype("<i2")
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate or 24000))
+        wf.writeframes(pcm.tobytes())
+
+
+async def _synth_local(
+    text: str,
+    settings: dict[str, Any],
+    out_dir: Path,
+    local_tts_store: LocalTtsModelStore | None,
+) -> TtsResult:
+    if local_tts_store is None:
+        raise RuntimeError("Local TTS model store is not initialized.")
+    model_id = str(settings.get("local_tts_model_id") or "").strip()
+    model = local_tts_store.get_model(model_id) if model_id else None
+    if model is None:
+        models = local_tts_store.list_models()
+        if not models:
+            raise ValueError("Import or link a local TTS model under Model & prompts -> Voice engine first.")
+        model = local_tts_store.get_model(models[0]["id"])
+    assert model is not None
+
+    paths = local_tts_store.resolve_paths(model)
+    engine = str(model.get("engine") or "piper_onnx").strip().lower()
+    model_name = str(model.get("name") or "Local TTS")
+
+    if engine == "gpt_sovits_ref":
+        ref_path = paths.get("ref_audio_path")
+        if ref_path is None or not ref_path.is_file():
+            raise FileNotFoundError(f"Reference audio file missing for '{model_name}'.")
+        patched = dict(settings)
+        patched["gpt_sovits_ref_audio"] = str(ref_path)
+        if not str(patched.get("gpt_sovits_prompt_text") or "").strip() and model.get("prompt_text"):
+            patched["gpt_sovits_prompt_text"] = str(model["prompt_text"])
+        if not str(patched.get("gpt_sovits_lang") or "").strip() and model.get("lang"):
+            patched["gpt_sovits_lang"] = str(model["lang"])
+        res = await _synth_gpt_sovits(text, patched, out_dir)
+        res.provider = "local"
+        return res
+
+    model_path = paths.get("model_path")
+    if model_path is None or not model_path.is_file():
+        raise FileNotFoundError(f"ONNX model file missing for '{model_name}'.")
+
+    out_path = out_dir / f"tts_{uuid.uuid4().hex}.wav"
+    config_path = paths.get("config_path")
+
+    if engine == "kokoro_onnx":
+        voices_path = paths.get("voices_path")
+        if voices_path is None or not voices_path.is_file():
+            raise ValueError(f"Kokoro ONNX model '{model_name}' also needs a voices file (.bin / .npz / .json).")
+        try:
+            from kokoro_onnx import Kokoro
+        except ImportError as exc:
+            raise RuntimeError(
+                f"Install Kokoro ONNX (`pip install kokoro-onnx`) to run '{model_name}' locally."
+            ) from exc
+
+        voice_name = str(model.get("voice") or settings.get("kokoro_voice") or "af_heart").strip() or "af_heart"
+        lang = str(model.get("lang") or "en-us").strip() or "en-us"
+        try:
+            speed = float(settings.get("local_tts_speed") or 1.0)
+        except (TypeError, ValueError):
+            speed = 1.0
+        speed = max(0.5, min(2.0, speed))
+
+        def _run_kokoro() -> None:
+            kokoro = Kokoro(str(model_path), str(voices_path))
+            samples, sr = kokoro.create(text, voice=voice_name, speed=speed, lang=lang)
+            _write_pcm16_wav(out_path, samples, int(sr))
+
+        await asyncio.to_thread(_run_kokoro)
+    else:
+        # piper_onnx: prefer Python piper-tts package, fallback to `piper` CLI binary
+        try:
+            from piper.voice import PiperVoice
+
+            def _run_piper_py() -> None:
+                cfg_arg = str(config_path) if config_path and config_path.is_file() else None
+                voice_inst = PiperVoice.load(str(model_path), config_path=cfg_arg)
+                with wave.open(str(out_path), "wb") as wf:
+                    if hasattr(voice_inst, "synthesize_wav"):
+                        voice_inst.synthesize_wav(text, wf)
+                    elif hasattr(voice_inst, "synthesize") and not hasattr(voice_inst, "synthesize_stream_raw"):
+                        voice_inst.synthesize(text, wf)
+                    else:
+                        sr = int(getattr(getattr(voice_inst, "config", None), "sample_rate", 22050) or 22050)
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(sr)
+                        for raw_chunk in voice_inst.synthesize_stream_raw(text):
+                            wf.writeframes(raw_chunk)
+
+            await asyncio.to_thread(_run_piper_py)
+        except ImportError:
+            piper_bin = shutil.which("piper")
+            if not piper_bin:
+                raise RuntimeError(
+                    f"Install Piper local TTS (`pip install piper-tts` or put `piper` on PATH) to run '{model_name}' locally."
+                )
+
+            def _run_piper_cli() -> None:
+                cmd = [piper_bin, "--model", str(model_path), "--output_file", str(out_path)]
+                if config_path and config_path.is_file():
+                    cmd.extend(["--config", str(config_path)])
+                proc = subprocess.run(
+                    cmd,
+                    input=text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    err = proc.stderr.decode("utf-8", errors="ignore").strip()[:240]
+                    raise RuntimeError(f"Piper CLI exited with {proc.returncode}: {err}")
+
+            await asyncio.to_thread(_run_piper_cli)
+
+    dur, env = _audio_duration_and_envelope(out_path)
+    if dur <= 0.05:
+        dur = max(0.8, len(text.split()) * 0.36)
+    return TtsResult(
+        audio_path=out_path,
+        duration_sec=dur,
+        envelope=env,
+        visemes=estimate_timed_visemes(text, dur, env),
+        provider="local",
+    )
+
+
+async def synthesize_tts(
+    text: str,
+    settings: dict[str, Any],
+    out_dir: Path,
+    local_tts_store: LocalTtsModelStore | None = None,
+) -> TtsResult:
     """Synthesize speech audio and timed visemes via the configured TTS adapter."""
     clean = clean_speech_text(text)
     if not clean:
         raise ValueError("No speakable text.")
     out_dir.mkdir(parents=True, exist_ok=True)
     provider = str(settings.get("tts_provider") or "edge").strip().lower()
+    if provider == "local":
+        return await _synth_local(clean, settings, out_dir, local_tts_store)
     if provider == "kokoro":
         return await _synth_kokoro(clean, settings, out_dir)
     if provider == "elevenlabs":

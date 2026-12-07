@@ -6,19 +6,29 @@ Built with **Tauri v2 (Rust)**, **React / strict TypeScript**, and a bundled **P
 
 > Existing root `python main.py` shortcuts now enter SillyCompanion; `--legacy` preserves the original PyQt application. See [Legacy Merge & Permissions](docs/LEGACY_MERGE.md), [Product Brief](docs/PRODUCT_BRIEF.md), [Architecture & Wire Contracts](docs/ARCHITECTURE.md), and [SillyTavern Compatibility](docs/SILLYTAVERN_COMPATIBILITY.md).
 
+## Documentation
+
+- **[Documentation Hub](docs/README.md)** — Overview of all guides and technical specs
+- **[User Guide](docs/USER_GUIDE.md)** — Desktop Pet, models & samplers, roleplay cards/lorebooks, SillyTavern `.json` themes, Live2D/VRM avatars, voice/Live calls, and episodic memory
+- **[Agent, Fast PC & MCP Guide](docs/AGENT_AND_MCP.md)** — Two-tier computer control (Fast PC + OpenClaw), local model tool calling, stdio MCP servers, Heartbeat, and security guardrails
+- **[Architecture & Wire Contracts](docs/ARCHITECTURE.md)** — Dual-window Tauri v2 + React + Python FastAPI/WebSocket design
+- **[SillyTavern Compatibility](docs/SILLYTAVERN_COMPATIBILITY.md)** — Inspected reference behavior and compatibility matrix
+- **[Building, Signing & Releasing](docs/RELEASING.md)** — Bundled sidecar builds, signing secrets, and Windows release gates
+
 ---
 
 ## Features
 
 ### Transparent Desktop Pet & Modular Avatars
 - **Native Click-Through Overlay:** Always-on-top transparent pet window with adaptive native cursor polling and alpha-masked hit regions (`HitRegion` + `AlphaMask`), allowing full click-through over empty space and immediate interaction recovery over opaque pixels.
-- **Desktop Embodiment:** Smooth dragging, DPI-safe cursor tracking, hopping roam, anonymous foreground titlebar perching (uses window rectangle geometry only—never reads titles or pixels), eye tracking, breathing/blinking, speech bubbles, head pats, quick-reply pills, keyboard accessibility, and reduced-motion support.
-- **Modular Renderers:** Supports layered 2D rigs (`LayeredRenderer`), bounded-FPS sprite sheets (`SpriteRenderer`), lazy-loaded Pixi **Live2D** (`Live2DRenderer`, with user-supplied `live2dcubismcore.min.js` and safe fallbacks), and lazy-loaded Three.js / WebGL2 **3D VRM** (`VrmRenderer`) with emotion/action tags and timed lip-sync visemes.
+- **Desktop Embodiment:** Smooth dragging, DPI-safe cursor tracking, hopping roam, anonymous foreground titlebar perching (uses window rectangle geometry only—never reads titles or pixels), eye tracking, breathing/blinking, speech bubbles, region-aware head pats (`PAT`) vs cheek pokes (`POKE`), quick-reply pills, keyboard accessibility, and reduced-motion support.
+- **Modular Renderers & Live Tuning:** Supports layered 2D rigs (`LayeredRenderer`), bounded-FPS sprite sheets (`SpriteRenderer`), lazy-loaded Pixi **Live2D** (`Live2DRenderer`, ZIP/folder importer + runtime Cubism Core uploader), and lazy-loaded Three.js / WebGL2 **3D VRM** (`VrmRenderer`) with emotion/action tags, timed lip-sync visemes, and an interactive **Live Preview, Hit-Area & Expression Tuning** studio card.
 
 ### SillyTavern-Style Roleplay & Workbench
-- **Character Cards & Lineage Chats:** V1/V2/V3 PNG (`chara` + `ccv3` metadata) and JSON import/editor/export preserving unknown extension fields, alternate greetings, message swipes, atomic conversation branching, chat history/rename/delete, and SillyTavern JSONL export/import.
-- **World Info / Lorebooks:** Global and embedded card lorebooks with keyword/bounded-regex matching, all four secondary-key logics (`AND_ANY`, `AND_ALL`, `NOT_ANY`, `NOT_ALL`), recursion, timed sticky/cooldown/delay state, inclusion groups/scoring, `>=` token-budget cutoffs, and multi-depth injection.
-- **Prompt Workbench & Inspector:** Drag-and-drop reorderable prompt blocks, Author's Note at depth, SillyTavern macros & variables, `tiktoken` token counting, Chat Completion preset JSON import/export, and a live **Prompt Inspector** showing token budgets, block attribution, lorebook activations, episodic memories, and Data Bank hits.
+- **Character Cards & Lineage Chats:** V1/V2/V3 PNG (`chara` + `ccv3` metadata) and JSON import/editor/export preserving unknown extension fields, alternate greetings, message swipes (including `←`/`→` keyboard shortcuts), atomic conversation branching, chat history search/rename/delete, character search, and SillyTavern JSONL export/import.
+- **Rich Chat UX & Direct SillyTavern Themes:** Safe React Markdown renderer with code-block copy buttons, blockquotes, lists, `*action*` & `"dialogue"` & `__underline__` roleplay styling, `/slash` command autocomplete, automatic or manual **Rolling Chat Summarization**, and direct import/live execution/export of SillyTavern theme `.json` files (`--SmartTheme*` colors, chat display modes, avatar shapes, scale/blur/shadows, and sanitized `custom_css`).
+- **World Info / Lorebooks:** Global and embedded card lorebooks with keyword/bounded-regex matching, all four secondary-key logics (`AND_ANY`, `AND_ALL`, `NOT_ANY`, `NOT_ALL`), recursion, timed sticky/cooldown/delay state, inclusion groups/scoring, `>=` token-budget cutoffs, multi-depth injection, and **Vectorized Lorebooks** (embedding similarity fallback activation).
+- **Prompt Workbench, Saved Preset Library & Tokenizers:** Saved named presets library (`preset.save` / one-click `preset.apply` / `preset.delete`), drag-and-drop reorderable prompt blocks, Author's Note at depth, SillyTavern macros & variables, multi-family tokenizers (OpenAI `tiktoken`, Llama 3/SentencePiece, Qwen 151k, Gemma/Gemini 256k, DeepSeek, Claude, plus optional local HuggingFace/SentencePiece files), Chat Completion preset JSON import/export, and a live **Prompt Inspector**.
 - **Swiss-Army-Knife Workbench Tools:**
   - **Multi-Character Group Chats** (`natural`, `list`, `pooled`, and `manual` speaker turns, muted members, self-response control, per-speaker message attribution).
   - **Regex Post-Processing Scripts** (`user_input`, `ai_output`, `prompt` placements, depth bounds, trim strings).
@@ -32,11 +42,12 @@ Built with **Tauri v2 (Rust)**, **React / strict TypeScript**, and a bundled **P
 - **Instruct Templates & Model Presets:** Built-in Instruct formatting (`chatml`, `llama3`, `gemma`, `mistral`, `deepseek`, `raw`), 8 model-family sampler/instruct presets, live backend model discovery, and extended samplers (`DRY`, `XTC`, `Mirostat`, `typical_p`, `top_a`, `tfs`, `smoothing_factor`, banned tokens, stop strings).
 
 ### Voice, Vision, Memory & Safe Agent Automation
-- **Voice & Gemini Live:** Local Whisper STT push-to-talk/toggle microphone with VAD fallback, modular TTS (**Edge**, **Kokoro**, **ElevenLabs**, **GPT-SoVITS**) with timed visemes (`sil`, `aa`, `ih`, `ou`, `ee`, `oh`), and opt-in **Gemini Live** sessions with selectable models/voices and OpenClaw task tools.
+- **Voice conversations.** Use local Whisper and the selected text-to-speech provider with any configured chat backend, including local models and cloud APIs. Native calls support **Gemini Live**, **OpenAI Realtime**, **Grok Voice**, and compatible custom WebSocket endpoints. Native profiles accept custom model and voice IDs. Each call stays with the chat and character it started from.
 - **Episodic Memory:** Durable SQLite WAL storage paired with semantic long-term memory recall (`LanceDB` with offline cosine fallback), search, reindexing, and per-character clearing.
 - **Security & Privacy Guardrails:**
-  - Built-in stdio **MCP** client, **OpenClaw** computer-use gateway, opt-in **Heartbeat** triggers (`interval`, `idle`, `app_change`), and task-scoped vision (`vision.py`).
+  - Built-in two-tier computer automation (**Tier 1 Fast Local PC Actions** for sub-second `open_url`/YouTube/app launch/media/window/input in Chat and Gemini Live + **Tier 2 OpenClaw** gateway reserved for large multi-step coding, shell, file, and browser tasks), stdio **MCP** client, opt-in **Heartbeat** triggers (`interval`, `idle`, `app_change`), and task-scoped vision (`vision.py`).
   - Card text, lorebooks, Data Bank excerpts, MCP outputs, and tool results are treated strictly as untrusted data; privileged executions gate on UI approvals (`PermissionBroker` with immutable `call_id` and argument hash verification).
+  - Enable **Fast local PC actions** in **Agent & MCP**. A direct request such as “Open YouTube in the browser” uses the approval-gated local browser action in chat, Whisper, OpenAI Realtime, and Grok Voice. Spoken requests in Gemini Live use its `open_url` tool.
   - Loopback-only (`127.0.0.1`) sidecar binding with per-launch token authentication, origin checks, and secret redaction/boolean masking (`SECRET_KEYS`).
   - One-click **Blindfold** mode immediately revokes vision grants and blocks screen/window sharing.
 
@@ -99,6 +110,16 @@ On macOS/Linux, substitute `sidecar/.venv/bin/python`. Override `PHOEBE_PYTHON` 
 1. Open **Model & prompts** in Studio.
 2. Pick a backend preset from the 19-provider catalog (or choose **Backend driver** + **API mode** directly), enter or **Fetch Models**, and save settings.
 3. Chat from either the **Studio** dashboard or by clicking the **Desktop Pet** (`Enter` sends, `Shift+Enter` adds a newline, double-click Phoebe to toggle Studio, tray **Quit** exits both windows and the sidecar).
+
+### Choose or add a voice model
+
+Open **Desktop companion → Voice conversations**. Choose **Current chat model** to use your existing local or cloud backend with Whisper and your configured text-to-speech provider. Download Whisper from Desktop companion settings if it is not cached yet. Click **Mic** to record and again to send.
+
+Use **Add Live model** to save a Gemini Live, OpenAI Realtime, or Grok Voice profile. Enter the model ID, voice ID, and provider key. OpenAI- and Grok-compatible servers can use a custom `wss://` endpoint or `ws://` on loopback. Enter the full WebSocket path without query parameters. Save the profile, then choose **Start voice call** in Studio or **Call** on the pet. In OpenAI Realtime and Grok Voice calls, the Mic button starts and submits a recording.
+
+Consult the provider's API documentation for model IDs, available voices, and account requirements. [Gemini Live](https://aistudio.google.com/docs/live-api) · [OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) · [Grok Voice](https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech)
+
+Native calls send the selected character and user persona at setup. Enabled global and card lorebooks use the same keyword, recursion, and budget evaluator as chat. OpenAI Realtime and Grok Voice use the completed transcript to update lore before requesting a reply. Gemini Live sends its initial lore in the session instructions and uses the ongoing transcription for incremental lore. Start a new call to load persona edits or switch the call to another chat.
 
 ---
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AvatarRenderer, type AvatarDefinition, type AvatarMotion } from '../avatar/AvatarRenderer';
 import { configurePet, dragPet, observeActiveWindow, observePetMotion, publishHitRegions, setActiveWindowSharing, toggleStudio } from '../lib/desktop';
 import { sidecar } from '../lib/sidecar';
+import { canStartLive } from '../lib/liveModels';
 import { useApp } from '../lib/store';
 import type { AlphaMask, HitRegion } from '../protocol';
 
@@ -22,52 +23,75 @@ export function PetWindow() {
   const chat = state.snapshot?.active_chat;
   const companion = state.snapshot?.companion;
   const settings = state.snapshot?.settings;
+  const inCall = !!(companion?.live || companion?.live_protocol);
   const busy = !!chat && state.generating.includes(chat.id);
   const activePack = state.snapshot?.avatar_packs?.find(p => p.id === settings?.avatar_pack_id);
+  const packSignature = activePack ? JSON.stringify(activePack) : '';
+  const characterHasAvatar = !!character?.has_avatar;
+  const isCustomPack = Boolean(activePack && !activePack.builtin);
+  const useCardPortrait = !isCustomPack && !!character && character.name !== 'Phoebe Chubby' && characterHasAvatar;
   const definition = useMemo<AvatarDefinition>(() => {
-    if (activePack) {
-      if (activePack.kind === 'layered') {
-        return { kind: 'layered', baseUrl: activePack.source || '/rig', scale: activePack.scale, offsetY: activePack.offset_y };
+    const pack = packSignature ? (JSON.parse(packSignature) as NonNullable<typeof activePack>) : undefined;
+    if (useCardPortrait && character) {
+      return {
+        kind: 'sprite',
+        source: sidecar.avatarUrl(character.id),
+        columns: 1,
+        rows: 1,
+        animations: {},
+        scale: pack?.scale,
+        offsetY: pack?.offset_y,
+      };
+    }
+    if (pack) {
+      if (pack.kind === 'layered') {
+        return { kind: 'layered', baseUrl: pack.source || '/rig', scale: pack.scale, offsetY: pack.offset_y };
       }
-      if (activePack.kind === 'sprite' && activePack.source) {
+      if (pack.kind === 'sprite' && pack.source) {
         return {
           kind: 'sprite',
-          source: activePack.source.startsWith('/') ? activePack.source : sidecar.avatarPackUrl(activePack.id, activePack.source),
-          columns: activePack.columns,
-          rows: activePack.rows,
-          animations: activePack.animations,
-          scale: activePack.scale,
-          offsetY: activePack.offset_y,
+          source: pack.source.startsWith('/') ? pack.source : sidecar.avatarPackUrl(pack.id, pack.source),
+          columns: pack.columns,
+          rows: pack.rows,
+          animations: pack.animations,
+          scale: pack.scale,
+          offsetY: pack.offset_y,
         };
       }
-      if (activePack.kind === 'live2d' && activePack.model_url) {
+      if (pack.kind === 'live2d' && pack.model_url) {
         return {
           kind: 'live2d',
-          modelUrl: sidecar.avatarPackUrl(activePack.id, activePack.model_url),
-          expressions: activePack.expressions,
-          motions: activePack.motions,
-          mouthParam: activePack.mouth_param,
-          blinkParam: activePack.blink_param,
-          scale: activePack.scale,
-          offsetY: activePack.offset_y,
+          modelUrl: sidecar.avatarPackUrl(pack.id, pack.model_url),
+          expressions: pack.expressions,
+          motions: pack.motions,
+          mouthParam: pack.mouth_param,
+          blinkParam: pack.blink_param,
+          scale: pack.scale,
+          offsetY: pack.offset_y,
         };
       }
-      if (activePack.kind === 'vrm' && activePack.model_url) {
+      if (pack.kind === 'vrm' && pack.model_url) {
         return {
           kind: 'vrm',
-          modelUrl: sidecar.avatarPackUrl(activePack.id, activePack.model_url),
-          expressions: activePack.expressions,
-          cameraDistance: activePack.camera_distance,
-          cameraY: activePack.camera_y,
-          scale: activePack.scale,
-          offsetY: activePack.offset_y,
+          modelUrl: sidecar.avatarPackUrl(pack.id, pack.model_url),
+          expressions: pack.expressions,
+          cameraDistance: pack.camera_distance,
+          cameraY: pack.camera_y,
+          scale: pack.scale,
+          offsetY: pack.offset_y,
         };
       }
     }
-    return !character || character.name === 'Phoebe Chubby'
-      ? { kind: 'layered', baseUrl: '/rig' }
-      : { kind: 'sprite', source: sidecar.avatarUrl(character.id), columns: 1, rows: 1, animations: {} };
-  }, [activePack, character?.id, character?.name, state.info?.port]);
+    return { kind: 'layered', baseUrl: '/rig', scale: pack?.scale, offsetY: pack?.offset_y };
+  }, [packSignature, useCardPortrait, character?.id, state.info?.port]);
+  const renderKey =
+    definition.kind === 'layered'
+      ? `layered:${definition.baseUrl}`
+      : definition.kind === 'sprite'
+        ? `sprite:${definition.source}`
+        : definition.kind === 'live2d'
+          ? `live2d:${definition.modelUrl}:${state.snapshot?.cubism_core_installed ? '1' : '0'}`
+          : `vrm:${definition.modelUrl}`;
   const publish = useCallback(() => {
     const rects: HitRegion[] = [];
     root.current?.querySelectorAll<HTMLElement>('[data-hit]').forEach(element => {
@@ -77,6 +101,9 @@ export function PetWindow() {
     void publishHitRegions(rects).catch(error => useApp.getState().setError(String(error)));
   }, []);
   const onMask = useCallback((value: AlphaMask) => { mask.current = value; publish(); }, [publish]);
+  useEffect(() => {
+    mask.current = undefined;
+  }, [renderKey]);
   const pendingApprovalCount = (companion?.approvals.length ?? 0) + (state.snapshot?.agent?.approvals.length ?? 0);
   const agentApproval = state.snapshot?.agent?.approvals[0];
   const companionApproval = companion?.approvals[0];
@@ -177,9 +204,18 @@ export function PetWindow() {
           start.dragging = true; sidecar.send('companion.control', { action: 'grab' }); void dragPet().catch(error => state.setError(String(error))).finally(() => { down.current = null; });
         }
       }}
-      onPointerUp={() => { if (down.current && !down.current.dragging) { setPatted(true); setShowReply(true); sidecar.send('companion.control', { action: 'poke' }); } down.current = null; }}
+      onPointerUp={event => {
+        if (down.current && !down.current.dragging) {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const relY = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
+          setPatted(true);
+          setShowReply(true);
+          sidecar.send('companion.control', { action: relY < 0.38 ? 'pat' : 'poke' });
+        }
+        down.current = null;
+      }}
       onDoubleClick={() => void toggleStudio()}>
-      <AvatarRenderer definition={definition} emotion={patted ? 'HAPPY' : state.emotion} action={state.action.name} actionSequence={state.action.sequence} blindfold={settings?.pet_blindfold} idleMotion={settings?.pet_idle_motion} reducedMotion={settings?.pet_reduced_motion} speaking={companion?.speaking} motion={motion} onMask={onMask}/>
+      <AvatarRenderer key={renderKey} definition={definition} emotion={patted ? 'HAPPY' : state.emotion} action={state.action.name} actionSequence={state.action.sequence} blindfold={settings?.pet_blindfold} idleMotion={settings?.pet_idle_motion} reducedMotion={settings?.pet_reduced_motion} speaking={companion?.speaking} motion={motion} onMask={onMask}/>
       {patted && <span className="pet-heart" aria-hidden="true">♥</span>}
     </div>
     <div className="pet-tools" data-hit>
@@ -187,8 +223,8 @@ export function PetWindow() {
       <button aria-label="Toggle titlebar perching" aria-pressed={settings?.pet_perch} disabled={!connected} onClick={() => sidecar.send('settings.update', { patch: { pet_perch: !settings?.pet_perch } })}>⏶ Perch</button>
       <button aria-label="Toggle spoken replies" aria-pressed={settings?.voice_enabled} disabled={!connected} onClick={() => sidecar.send('settings.update', { patch: { voice_enabled: !settings?.voice_enabled } })}>{settings?.voice_enabled ? '♫' : '♪'} Voice</button>
       <button aria-label="Toggle blindfold" aria-pressed={settings?.pet_blindfold} disabled={!connected} onClick={() => sidecar.send('settings.update', { patch: { pet_blindfold: !settings?.pet_blindfold } })}>◉ Eyes</button>
-      <button disabled={!connected} aria-pressed={!!companion?.mic} aria-label={companion?.mic ? 'Stop recording and send' : 'Click to talk'} onClick={() => sidecar.send('companion.control', { action: companion?.live ? (companion.mic ? 'ptt_stop' : 'ptt_start') : (companion?.mic ? 'mic_stop' : 'mic_start') })}>{companion?.mic ? '● Stop' : '○ Mic'}</button>
-      <button disabled={!connected || (!settings?.gemini_api_key && !companion?.live)} aria-pressed={!!companion?.live} aria-label={companion?.live ? 'End Live API call' : 'Start Live API call with screen, audio & OpenClaw'} onClick={() => sidecar.send('companion.control', { action: companion?.live ? 'stop_live' : 'start_live_full' })}>{companion?.live ? '■ End Live' : '◉ Live'}</button>
+      <button disabled={!connected} aria-pressed={!!companion?.mic} aria-label={companion?.mic ? 'Stop recording and send' : 'Click to talk'} onClick={() => sidecar.send('companion.control', { action: companion?.live ? (companion.mic ? 'ptt_stop' : 'ptt_start') : (companion?.mic ? 'mic_stop' : 'mic_start'), chat_id: chat?.id })}>{companion?.mic ? '● Stop' : '○ Mic'}</button>
+      <button disabled={!connected || (!inCall && (!chat || !settings || !canStartLive(settings)))} aria-pressed={inCall} aria-label={inCall ? 'End voice call' : 'Start selected voice call'} onClick={() => sidecar.send('companion.control', { action: inCall ? 'stop_live' : 'start_live', chat_id: chat?.id })}>{inCall ? '■ End call' : '◉ Call'}</button>
     </div>
     {showReply ? <form className="pet-reply" data-hit onSubmit={event => { event.preventDefault(); if (reply.trim() && !busy && sidecar.send('chat.send', { chat_id: chat?.id, text: reply.trim() })) setReply(''); }}>
       <label className="sr-only" htmlFor="pet-message">Quick reply</label><input id="pet-message" maxLength={20000} value={reply} onChange={event => setReply(event.target.value)} placeholder="Say something…" autoComplete="off"/>

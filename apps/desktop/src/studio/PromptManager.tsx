@@ -33,6 +33,13 @@ export type PromptManagerValues = Pick<
   | 'lorebook_case_sensitive'
   | 'lorebook_match_whole_words'
   | 'lorebook_use_group_scoring'
+  | 'active_preset_id'
+  | 'lorebook_vector_enabled'
+  | 'lorebook_vector_top_k'
+  | 'lorebook_vector_threshold'
+  | 'auto_summarize_enabled'
+  | 'auto_summarize_every'
+  | 'summary_prompt'
 >;
 
 export function PromptManager({
@@ -42,9 +49,13 @@ export function PromptManager({
   value: PromptManagerValues;
   onChange: <K extends keyof SettingsPatch>(key: K, next: SettingsPatch[K]) => void;
 }) {
+  const snapshot = useApp(s => s.snapshot);
+  const savedPresets = snapshot?.workbench?.saved_presets ?? [];
+  const activePresetId = snapshot?.settings.active_preset_id ?? value.active_preset_id ?? '';
   const blocks = value.prompt_blocks?.length ? value.prompt_blocks : DEFAULT_BLOCKS;
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [presetName, setPresetName] = useState('');
   const presetInput = useRef<HTMLInputElement>(null);
 
   function setBlocks(next: PromptBlock[]) {
@@ -76,6 +87,48 @@ export function PromptManager({
 
   return (
     <>
+      <fieldset>
+        <legend>Saved Preset Library ({savedPresets.length})</legend>
+        <p className="muted">Save your current samplers, instruct template, context limit, and prompt blocks as named presets for one-click switching.</p>
+        <div className="inline-row">
+          <input
+            value={presetName}
+            onChange={e => setPresetName(e.target.value)}
+            maxLength={120}
+            placeholder="New preset name (e.g. Creative Roleplay, Precise Coder)…"
+          />
+          <button
+            type="button"
+            className="primary"
+            disabled={!presetName.trim()}
+            onClick={() => {
+              sidecar.send('preset.save', { name: presetName.trim(), kind: 'chat_completion' });
+              setPresetName('');
+            }}
+          >
+            Save current
+          </button>
+        </div>
+        {savedPresets.length > 0 && (
+          <div className="lorebook-list" style={{ marginTop: 10 }}>
+            {savedPresets.map(p => {
+              const isActive = p.id === activePresetId;
+              return (
+                <div key={p.id} className={`lorebook-item ${isActive ? 'selected' : ''}`}>
+                  <div className="lorebook-select">
+                    <strong>{p.name} {isActive ? '· Active' : ''}</strong>
+                    <span>{p.kind}</span>
+                  </div>
+                  <button type="button" className={isActive ? '' : 'primary'} onClick={() => sidecar.send('preset.apply', { preset_id: p.id })}>Apply</button>
+                  <button type="button" onClick={() => sidecar.send('preset.save', { preset_id: p.id, name: p.name, kind: 'chat_completion' })}>Overwrite</button>
+                  <button type="button" onClick={() => sidecar.send('preset.delete', { preset_id: p.id })}>Delete</button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </fieldset>
+
       <fieldset>
         <legend>Prompt blocks (drag or use arrows to reorder)</legend>
         <div className="prompt-block-list">
@@ -149,6 +202,30 @@ export function PromptManager({
           <label className="checkbox-label"><input type="checkbox" checked={value.lorebook_match_whole_words} onChange={e => onChange('lorebook_match_whole_words', e.target.checked)}/>Match whole words by default</label>
           <label className="checkbox-label"><input type="checkbox" checked={value.lorebook_use_group_scoring} onChange={e => onChange('lorebook_use_group_scoring', e.target.checked)}/>Lorebook inclusion group scoring</label>
         </div>
+
+        <hr className="md-hr"/>
+        <div className="subcard-head">
+          <label className="checkbox-label">
+            <input type="checkbox" checked={value.lorebook_vector_enabled} onChange={e => onChange('lorebook_vector_enabled', e.target.checked)}/>
+            Vectorized Lorebooks (embedding fallback activation)
+          </label>
+        </div>
+        <div className="form-grid sampling">
+          <label>Vector top-K entries<input type="number" min={1} max={20} value={value.lorebook_vector_top_k} onChange={e => onChange('lorebook_vector_top_k', Number(e.target.value))}/></label>
+          <label>Similarity threshold<input type="number" min={0.05} max={0.99} step={0.05} value={value.lorebook_vector_threshold} onChange={e => onChange('lorebook_vector_threshold', Number(e.target.value))}/></label>
+        </div>
+
+        <hr className="md-hr"/>
+        <div className="subcard-head">
+          <label className="checkbox-label">
+            <input type="checkbox" checked={value.auto_summarize_enabled} onChange={e => onChange('auto_summarize_enabled', e.target.checked)}/>
+            Auto rolling chat summarization
+          </label>
+        </div>
+        <div className="form-grid sampling">
+          <label>Summarize every N messages<input type="number" min={4} max={200} value={value.auto_summarize_every} onChange={e => onChange('auto_summarize_every', Number(e.target.value))}/></label>
+        </div>
+        <label>Summarization instruction<textarea rows={2} maxLength={4000} value={value.summary_prompt} onChange={e => onChange('summary_prompt', e.target.value)}/></label>
       </fieldset>
     </>
   );

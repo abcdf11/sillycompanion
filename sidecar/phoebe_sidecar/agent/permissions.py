@@ -114,10 +114,10 @@ class PermissionBroker:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[bool] = loop.create_future()
         self._pending[call_id] = (req, fut)
-        await self._notify()
 
         allowed = False
         try:
+            await self._notify()
             allowed = bool(await asyncio.wait_for(fut, timeout=max(0.05, float(timeout))))
         except asyncio.TimeoutError:
             self.store.add_agent_event(task_id, "tool_denied", tool=tool, payload={"call_id": call_id, "reason": "timeout"})

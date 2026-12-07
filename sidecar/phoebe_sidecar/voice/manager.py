@@ -24,9 +24,11 @@ class VoiceManager:
         *,
         on_speaking: Callable[[bool], Awaitable[None]] | None = None,
         on_status: Callable[[str, str], Awaitable[None]] | None = None,
+        local_tts_store: Any = None,
     ) -> None:
         self._on_speaking = on_speaking
         self._on_status = on_status
+        self._local_tts_store = local_tts_store
         self._out_dir = Path(tempfile.gettempdir()) / "sillycompanion_tts"
         self._out_dir.mkdir(parents=True, exist_ok=True)
         self._speaking = False
@@ -90,7 +92,7 @@ class VoiceManager:
         loop = asyncio.get_running_loop()
         output_device = str(settings.get("audio_output_device") or "")
         try:
-            result = await synthesize_tts(text, settings, self._out_dir)
+            result = await synthesize_tts(text, settings, self._out_dir, local_tts_store=self._local_tts_store)
             if self._stop_event.is_set():
                 return
             self._current = result

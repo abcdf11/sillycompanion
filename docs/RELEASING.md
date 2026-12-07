@@ -51,3 +51,14 @@ Outputs:
 Configure repository secrets to enable automated signing & SmartScreen/Gatekeeper trust:
 - **Windows Authenticode:** `WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD` (used with `signtool` + RFC 3161 SHA-256 timestamping).
 - **macOS Developer ID & Notarization:** `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`.
+
+---
+
+## 4. Windows Hardware & Clean-Account Release Gate
+
+Run on a clean Windows test user account using test credentials before promoting a release tag:
+
+1. **Install & Upgrade:** Install the previous release (`v0.3.0`), save test settings, install the new NSIS bundle (`SillyCompanion_0.3.1_x64-setup.exe`) over it, and confirm the bundled sidecar launches with existing SQLite state intact.
+2. **Real Audio Endpoints (USB + Built-in):** Open **Desktop companion**, click **Refresh audio devices**, verify built-in and USB endpoints show distinct host-API identifiers, switch **Microphone (Input)** and **Speaker / Headphones (Output)** between built-in and USB devices, and confirm Whisper STT push-to-talk and TTS playback route to the selected hardware.
+3. **Mic-Only Live Call:** Save a test Gemini API key, click **Start mic-only Live call**, confirm voice round-trip on the chosen USB/built-in devices, and confirm **Screen** and **PC audio** remain `off`.
+4. **Full Live Call + Pet Approval Flow:** Click **Start Live + Screen + Audio + OpenClaw**, confirm screen + PC audio activate, ask the Live companion to run a harmless local OpenClaw gateway goal (e.g. `report the current working directory` or `list files in the scratch folder`), approve the one-time prompt inline on the Pet overlay (**Allow once**), and verify the pet stays responsive (`roam` / `pat` / `quick reply`) and speaks the `[Task result]`.

@@ -16,7 +16,7 @@
       {"label":"studio","title":"SillyCompanion","url":"index.html?window=studio","width":1180,"height":820,"minWidth":740,"minHeight":540,"visible":true,"center":true,"backgroundColor":"#10121b"}
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:*; font-src 'self' data:"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:*; font-src 'self' data:"
     }
   },
   "bundle": {"active":true,"targets":"all","icon":["icons/icon.png","icons/icon.ico","icons/icon.icns"]}

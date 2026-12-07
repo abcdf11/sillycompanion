@@ -146,7 +146,17 @@ export default function VrmRenderer({
 }: AvatarRendererProps & { definition: Extract<AvatarDefinition, { kind: 'vrm' }> }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const emotionRef = useRef(emotion);
+  const speakingRef = useRef(speaking);
+  const expressionsRef = useRef(definition.expressions);
   const actionRef = useRef({ action, seq: actionSequence, startedAt: performance.now() });
+  const kickLoopRef = useRef<(() => void) | null>(null);
+
+  speakingRef.current = speaking;
+  expressionsRef.current = definition.expressions;
+
+  useEffect(() => {
+    if (speaking) kickLoopRef.current?.();
+  }, [speaking]);
 
   useEffect(() => {
     emotionRef.current = emotion;
@@ -244,8 +254,8 @@ export default function VrmRenderer({
         previous = now;
 
         const input = motion?.current ?? { x: 0, y: 0, walking: false, amplitude: 0 };
-        const amp = speaking ? input.amplitude : 0;
-        const viseme = speaking ? input.viseme ?? (amp > 0.35 ? 'aa' : amp > 0.08 ? 'ih' : 'sil') : 'sil';
+        const amp = speakingRef.current ? input.amplitude : 0;
+        const viseme = speakingRef.current ? input.viseme ?? (amp > 0.35 ? 'aa' : amp > 0.08 ? 'ih' : 'sil') : 'sil';
 
         lookTarget.position.set(input.x * 1.1, (definition.cameraY ?? 1.25) - input.y * 0.55, 2.0);
         if (animateIdle) {
@@ -270,7 +280,7 @@ export default function VrmRenderer({
               /* expression not present on model */
             }
           }
-          const customExpr = definition.expressions?.[emotionRef.current];
+          const customExpr = expressionsRef.current?.[emotionRef.current];
           const exprName = customExpr || VRM_EXPRESSION_MAP[emotionRef.current] || 'neutral';
           if (exprName && exprName !== 'neutral') {
             try {
@@ -308,11 +318,16 @@ export default function VrmRenderer({
         if (tick++ % 4 === 0) {
           publishCanvasMask(canvas, maskCanvas, maskCtx, onMask);
         }
-        if (animateIdle || speaking) {
+        if (animateIdle || speakingRef.current) {
           rafId = requestAnimationFrame(tickVrm);
+        } else {
+          rafId = undefined;
         }
       }
 
+      kickLoopRef.current = () => {
+        if (!disposed && rafId === undefined) tickVrm();
+      };
       tickVrm();
       return true;
     }
@@ -412,7 +427,7 @@ export default function VrmRenderer({
         if (disposed) return;
         const t = (performance.now() - start) / 1000;
         const input = motion?.current ?? { x: 0, y: 0, walking: false, amplitude: 0 };
-        const amp = speaking ? input.amplitude : 0;
+        const amp = speakingRef.current ? input.amplitude : 0;
         const yaw = input.x * 0.45 + (animateIdle ? Math.sin(t * 0.9) * 0.08 : 0);
         const pitch = -input.y * 0.25;
         const bob = (animateIdle ? Math.sin(t * 2.2) * 0.03 : 0) + amp * 0.04;
@@ -437,8 +452,12 @@ export default function VrmRenderer({
         }
 
         if (tick++ % 3 === 0) publishCanvasMask(canvas, maskCanvas, maskCtx, onMask);
-        if (animateIdle || speaking) timer = setTimeout(frame, speaking ? 50 : 83);
+        if (animateIdle || speakingRef.current) timer = setTimeout(frame, speakingRef.current ? 50 : 83);
+        else timer = undefined;
       }
+      kickLoopRef.current = () => {
+        if (!disposed && timer === undefined) frame();
+      };
       frame();
     }
 
@@ -457,11 +476,22 @@ export default function VrmRenderer({
     });
     return () => {
       disposed = true;
+      kickLoopRef.current = null;
       if (timer) clearTimeout(timer);
       if (rafId !== undefined) cancelAnimationFrame(rafId);
       rendererDispose?.();
     };
-  }, [definition, idleMotion, reducedMotion, speaking, motion, onMask]);
+  }, [
+    definition.modelUrl,
+    definition.scale,
+    definition.offsetY,
+    definition.cameraDistance,
+    definition.cameraY,
+    idleMotion,
+    reducedMotion,
+    motion,
+    onMask,
+  ]);
 
-  return <canvas ref={ref} width={480} height={480} className="avatar-canvas" aria-label={`3D VRM avatar, feeling ${emotion.toLowerCase()}`} role="img"/>;
+  return <canvas key={definition.modelUrl} ref={ref} width={480} height={480} className="avatar-canvas" aria-label={`3D VRM avatar, feeling ${emotion.toLowerCase()}`} role="img"/>;
 }

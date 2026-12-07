@@ -72,6 +72,26 @@ export function LayeredRenderer({
   onMask,
 }: AvatarRendererProps & { definition: Extract<AvatarDefinition, { kind: 'layered' }> }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const emotionRef = useRef(emotion);
+  const actionRef = useRef(action);
+  const blindfoldRef = useRef(blindfold);
+  const speakingRef = useRef(speaking);
+  const actionStartRef = useRef(0);
+  const prevSeqRef = useRef(actionSequence);
+  const kickLoopRef = useRef<(() => void) | null>(null);
+
+  emotionRef.current = emotion;
+  actionRef.current = action;
+  blindfoldRef.current = blindfold;
+  speakingRef.current = speaking;
+  if (prevSeqRef.current !== actionSequence) {
+    prevSeqRef.current = actionSequence;
+    actionStartRef.current = performance.now();
+  }
+
+  useEffect(() => {
+    kickLoopRef.current?.();
+  }, [emotion, action, actionSequence, blindfold, speaking]);
 
   useEffect(() => {
     const canvas = ref.current!;
@@ -89,7 +109,6 @@ export function LayeredRenderer({
       const loaded = await Promise.all(LAYER_NAMES.map(name => loadCachedImage(`${definition.baseUrl}/${name}.png`)));
       if (disposed) return;
       const layers = Object.fromEntries(LAYER_NAMES.map((name, i) => [name, loaded[i]]));
-      const mood = MOOD_MAP[emotion] ?? 'smug';
       const hx = new Spring();
       const hy = new Spring();
       const rotation = new Spring();
@@ -99,7 +118,6 @@ export function LayeredRenderer({
       let tick = 0;
       let nextBlink = 2 + Math.random() * 3;
       let blinkEnd = 0;
-      const actionDuration = !reducedMotion && ['JUMP', 'NOD', 'WAVE'].includes(action) ? 0.7 : 0;
 
       function layer(name: string, dx = 0, dy = 0, angle = 0, sx = 1, sy = 1, pivotX = 240, pivotY = 287.5, alpha = 1) {
         ctx.save();
@@ -117,8 +135,16 @@ export function LayeredRenderer({
         const t = (now - start) / 1000;
         const dt = Math.min(0.035, (now - previous) / 1000);
         previous = now;
+        const curEmotion = emotionRef.current;
+        const curAction = actionRef.current;
+        const curSpeaking = speakingRef.current;
+        const curBlindfold = blindfoldRef.current;
+        const mood = MOOD_MAP[curEmotion] ?? 'smug';
+        const actionDuration = !reducedMotion && ['JUMP', 'NOD', 'WAVE'].includes(curAction) ? 0.7 : 0;
+        const actionElapsed = actionStartRef.current ? (now - actionStartRef.current) / 1000 : t;
+        const inAction = actionElapsed < actionDuration;
         const input = motion?.current ?? { x: 0, y: 0, walking: false, amplitude: 0, perched: false };
-        const amp = speaking ? input.amplitude : 0;
+        const amp = curSpeaking ? input.amplitude : 0;
         const breath = animateIdle ? Math.sin(t * 2.3) : 0;
         const perched = Boolean(input.perched);
         const perchBob = perched && animateIdle ? Math.sin(t * 1.4) * 1.5 : 0;
@@ -142,15 +168,15 @@ export function LayeredRenderer({
           // Slight cozy perch settle toward bottom of frame
           ctx.translate(0, 8);
         }
-        if (t < actionDuration) {
-          const phase = (t / actionDuration) * Math.PI;
-          if (action === 'JUMP') ctx.translate(0, -35 * Math.sin(phase));
-          if (action === 'WAVE') {
+        if (inAction) {
+          const phase = (actionElapsed / actionDuration) * Math.PI;
+          if (curAction === 'JUMP') ctx.translate(0, -35 * Math.sin(phase));
+          if (curAction === 'WAVE') {
             ctx.translate(240, 440);
             ctx.rotate(0.05 * Math.sin(phase * 2));
             ctx.translate(-240, -440);
           }
-          if (action === 'NOD') ctx.translate(0, 5 * Math.sin(phase * 2));
+          if (curAction === 'NOD') ctx.translate(0, 5 * Math.sin(phase * 2));
         }
         const head = (name: string, alpha = 1) => layer(name, headX, headY, rot, 1 + amp * 0.008, 1 - amp * 0.008, 240, 287.5, alpha);
         layer('back_hair', headX * 0.7, headY * 0.7, rot * 0.7 + sway);
@@ -170,9 +196,9 @@ export function LayeredRenderer({
                   ? 'eyelids_half'
                   : 'eyelids_normal',
         );
-        if (blindfold) head('blindfold');
+        if (curBlindfold) head('blindfold');
         head(`eyebrows_${mood}`);
-        const viseme = speaking ? (input.viseme ?? (amp > 0.36 ? 'aa' : amp > 0.08 ? 'ih' : 'sil')) : 'sil';
+        const viseme = curSpeaking ? (input.viseme ?? (amp > 0.36 ? 'aa' : amp > 0.08 ? 'ih' : 'sil')) : 'sil';
         const mouthLayer =
           viseme === 'aa' || viseme === 'oh' || amp > 0.42
             ? 'mouth_open'
@@ -183,13 +209,18 @@ export function LayeredRenderer({
         layer('front_hair', headX, headY, rot + sway * 0.35);
         layer('accessories', headX + sway * 0.15, headY, rot + sway * 0.6);
         ctx.restore();
-        if (tick++ % 3 === 0 || (t >= actionDuration && t - dt < actionDuration)) {
+        if (tick++ % 3 === 0 || (!inAction && actionElapsed - dt < actionDuration)) {
           publishCanvasMask(canvas, maskCanvas, maskCtx, onMask);
         }
-        if (animateIdle || speaking || t < actionDuration) {
-          timer = setTimeout(frame, speaking || t < actionDuration ? 50 : 83);
+        if (animateIdle || curSpeaking || inAction) {
+          timer = setTimeout(frame, curSpeaking || inAction ? 50 : 83);
+        } else {
+          timer = undefined;
         }
       }
+      kickLoopRef.current = () => {
+        if (!disposed && timer === undefined) frame();
+      };
       frame();
     }
 
@@ -198,9 +229,10 @@ export function LayeredRenderer({
     });
     return () => {
       disposed = true;
+      kickLoopRef.current = null;
       if (timer) clearTimeout(timer);
     };
-  }, [definition, emotion, action, actionSequence, blindfold, idleMotion, reducedMotion, speaking, motion, onMask]);
+  }, [definition.baseUrl, definition.scale, definition.offsetY, idleMotion, reducedMotion, motion, onMask]);
 
   return <canvas ref={ref} width={480} height={480} className="avatar-canvas" aria-label={`Companion, feeling ${emotion.toLowerCase()}`} role="img"/>;
 }

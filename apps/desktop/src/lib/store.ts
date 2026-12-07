@@ -74,7 +74,7 @@ export const useApp = create<AppState>((set) => ({
     if (event.type === 'companion.state') return { snapshot: { ...snapshot, companion: event.payload } };
     if (event.type === 'chat.list') return { snapshot: { ...snapshot, chats: event.payload.chats } };
     if (event.type === 'lorebook.list') return { snapshot: { ...snapshot, lorebooks: event.payload.lorebooks } };
-    if (event.type === 'avatar.packs') return { snapshot: { ...snapshot, avatar_packs: event.payload.packs } };
+    if (event.type === 'avatar.packs') return { snapshot: { ...snapshot, avatar_packs: event.payload.packs, cubism_core_installed: event.payload.cubism_core_installed ?? snapshot.cubism_core_installed } };
     if (event.type === 'agent.state') return { snapshot: { ...snapshot, agent: event.payload } };
     if (event.type === 'workbench.state') return { snapshot: { ...snapshot, workbench: event.payload } };
     if (event.type === 'chat.opened') return { snapshot: { ...snapshot, active_character_id: event.payload.chat.character_id, active_chat: event.payload.chat }, prompt: null, emotion: event.payload.chat.messages.at(-1)?.emotion ?? 'NEUTRAL' };
@@ -98,6 +98,7 @@ export const useApp = create<AppState>((set) => ({
       }) };
     }
     if (event.type === 'chat.deleted') chat = { ...chat, messages: chat.messages.filter(m => m.id !== event.payload.message_id) };
+    if (event.type === 'chat.summary') chat = { ...chat, summary: event.payload.summary, summary_through_ordinal: event.payload.summary_through_ordinal };
     return { generating, snapshot: { ...snapshot, active_chat: chat } };
   }),
 }));

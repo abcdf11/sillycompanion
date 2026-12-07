@@ -66,6 +66,12 @@ _MAX_REGEX_LEN = 500
 _MAX_SCAN_CHARS = 50_000
 
 
+def _cosine_sim(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    return sum(x * y for x, y in zip(a, b))
+
+
 def _estimate_tokens(text: str, model: str = "") -> int:
     if not text:
         return 0
@@ -184,6 +190,10 @@ class ScanContext:
     turn_index: int | None = None
     rng: random.Random = field(default_factory=random.Random)
     macro_sub: Any = None  # optional Callable[[str], str]
+    vector_enabled: bool = False
+    vector_top_k: int = 3
+    vector_threshold: float = 0.25
+    embed_fn: Any = None  # optional Callable[[str], list[float]]
 
 
 @dataclass
@@ -210,6 +220,7 @@ class LoreResult:
     at_depth: list[tuple[int, str, str]] = field(default_factory=list)
     outlets: dict[str, str] = field(default_factory=dict)
     activated: list[EntryDecision] = field(default_factory=list)
+    activated_content: list[tuple[str, str]] = field(default_factory=list)
     rejected: list[EntryDecision] = field(default_factory=list)
     tokens_used: int = 0
     budget_tokens: int = 0
@@ -699,11 +710,63 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
             break
         recursion_buffer.extend(newly_activated_for_recursion)
 
+    # Vectorized semantic World Info activation (for entries not already triggered by keywords)
+    if ctx.vector_enabled and ctx.chat_messages and not budget_overflowed:
+        embed = ctx.embed_fn
+        if embed is None:
+            from .memory.embeddings import local_hash_embed
+
+            embed = local_hash_embed
+        query = "\n".join(ctx.chat_messages[-max(1, ctx.global_scan_depth) :]).strip()
+        q_vec = embed(query) if query else []
+        if q_vec:
+            vec_candidates: list[tuple[float, int, LoreEntry]] = []
+            for orig_idx, entry in sorted_entries:
+                if entry.key_id in activated_ids or not entry.enabled or not entry.content.strip():
+                    continue
+                if entry.delay > 0 and turn < entry.delay:
+                    continue
+                if _is_on_cooldown(entry):
+                    continue
+                entry_groups = _entry_groups(entry)
+                if entry_groups and any(g in activated_groups for g in entry_groups):
+                    continue
+                doc_text = f"{entry.comment} {' '.join(entry.keys)} {entry.content}".strip()
+                score = _cosine_sim(q_vec, embed(doc_text))
+                if score >= float(ctx.vector_threshold):
+                    vec_candidates.append((score, orig_idx, entry))
+            vec_candidates.sort(key=lambda item: (-item[0], -item[2].order, item[1]))
+            for score, _orig_idx, entry in vec_candidates[: max(1, int(ctx.vector_top_k))]:
+                entry_groups = _entry_groups(entry)
+                if entry_groups and any(g in activated_groups for g in entry_groups):
+                    continue
+                content = ctx.macro_sub(entry.content) if ctx.macro_sub else entry.content
+                toks = _estimate_tokens(content, ctx.model)
+                if ctx.budget_tokens > 0 and not entry.ignore_budget and (used_tokens + toks) >= ctx.budget_tokens:
+                    budget_overflowed = True
+                    rejected_map[entry.key_id] = EntryDecision(
+                        entry.uid, entry.world, entry.comment, entry.position.name, entry.order, toks, False, "budget", f"vector:{score:.2f}"
+                    )
+                    continue
+                used_tokens += toks
+                activated_ids.add(entry.key_id)
+                for g in entry_groups:
+                    activated_groups.add(g)
+                rejected_map.pop(entry.key_id, None)
+                activated_entries.append((entry, False, f"vector:{score:.2f}"))
+                if entry.sticky > 0 or entry.cooldown > 0:
+                    st = next_timed.setdefault(entry.key_id, {})
+                    if entry.sticky > 0:
+                        st["sticky_until"] = turn + entry.sticky
+                    if entry.cooldown > 0:
+                        st["cooldown_until"] = turn + entry.cooldown + max(0, entry.sticky)
+
     # Assemble bucketed outputs
     buckets: dict[Position, list[str]] = {p: [] for p in Position}
     at_depth: list[tuple[int, str, str]] = []
     outlets_map: dict[str, list[str]] = {}
     activated_decisions: list[EntryDecision] = []
+    activated_content: list[tuple[str, str]] = []
 
     for entry, _sticky, reason in activated_entries:
         content = ctx.macro_sub(entry.content) if ctx.macro_sub else entry.content
@@ -722,6 +785,7 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
         )
         if not content.strip():
             continue
+        activated_content.append((entry.key_id, content))
         if entry.position == Position.AT_DEPTH:
             at_depth.append((entry.depth, entry.role, content))
         elif entry.position == Position.OUTLET and entry.outlet_name:
@@ -738,6 +802,7 @@ def evaluate_lorebooks(entries: list[LoreEntry], ctx: ScanContext) -> LoreResult
         em_bottom="\n".join(buckets[Position.EM_BOTTOM]),
         at_depth=at_depth,
         outlets={k: "\n".join(v) for k, v in outlets_map.items()},
+        activated_content=activated_content,
         activated=activated_decisions,
         rejected=list(rejected_map.values()),
         tokens_used=used_tokens,

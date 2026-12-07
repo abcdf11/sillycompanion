@@ -107,7 +107,10 @@ class PcAudioListener:
             try:
                 speaker = None
                 if self._output_device:
-                    low = self._output_device.lower()
+                    from ..voice.devices import parse_device_spec
+
+                    _, clean_name, _ = parse_device_spec(self._output_device)
+                    low = (clean_name or self._output_device).lower()
                     speaker = next(
                         (s for s in sc.all_speakers() if low in str(getattr(s, "name", "")).lower()),
                         None,

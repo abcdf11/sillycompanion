@@ -132,11 +132,22 @@ class AvatarPackRef(BaseModel):
     pack_id: str = Field(min_length=1, max_length=120)
 
 
+class AvatarPackAsset(BaseModel):
+    path: str = Field(min_length=1, max_length=500)
+    data_base64: str
+
+
 class AvatarPackSave(BaseModel):
     pack_id: str | None = None
     manifest: dict[str, Any] = Field(default_factory=dict)
     asset_filename: str | None = Field(default=None, max_length=255)
     asset_base64: str | None = None
+    assets: list[AvatarPackAsset] | None = None
+
+
+class AvatarCubismCoreUpload(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    data_base64: str
 
 
 class AgentMcpSave(BaseModel):
@@ -195,6 +206,41 @@ class PresetImport(BaseModel):
 
 class PresetExport(BaseModel):
     name: str = Field(default="SillyCompanion Preset", min_length=1, max_length=120)
+
+
+class PresetSave(BaseModel):
+    preset_id: str | None = None
+    name: str = Field(min_length=1, max_length=120)
+    kind: Literal["chat_completion", "instruct", "sampler", "full"] = "chat_completion"
+    data: dict[str, Any] | None = None
+
+
+class PresetRef(BaseModel):
+    preset_id: str = Field(min_length=1, max_length=128)
+
+
+class ThemeImport(BaseModel):
+    theme: dict[str, Any]
+    filename: str = Field(default="", max_length=200)
+
+
+class ThemeSave(BaseModel):
+    theme_id: str | None = None
+    name: str = Field(min_length=1, max_length=120)
+    data: dict[str, Any]
+
+
+class ThemeRef(BaseModel):
+    theme_id: str = Field(min_length=1, max_length=128)
+
+
+class ThemeExport(BaseModel):
+    theme_id: str | None = Field(default=None, max_length=128)
+
+
+class ChatSummarySet(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=128)
+    summary: str = Field(default="", max_length=20000)
 
 
 class MemorySearch(BaseModel):
@@ -308,6 +354,25 @@ class TranslateRequest(BaseModel):
     message_id: str | None = None
 
 
+class TtsModelRegisterPath(BaseModel):
+    model_path: str = Field(min_length=1, max_length=1000)
+    name: str = Field(default="", max_length=120)
+    engine: Literal["auto", "piper_onnx", "kokoro_onnx", "gpt_sovits_ref"] = "auto"
+    config_path: str = Field(default="", max_length=1000)
+    voices_path: str = Field(default="", max_length=1000)
+    voice: str = Field(default="", max_length=200)
+    prompt_text: str = Field(default="", max_length=2000)
+    lang: str = Field(default="en", max_length=40)
+
+
+class TtsModelRef(BaseModel):
+    model_id: str = Field(min_length=1, max_length=128)
+
+
+class TtsModelTest(BaseModel):
+    text: str = Field(default="Hello! Your local voice model is ready.", min_length=1, max_length=400)
+
+
 class SettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     user_name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -354,6 +419,13 @@ class SettingsPatch(BaseModel):
     lorebook_case_sensitive: bool | None = None
     lorebook_match_whole_words: bool | None = None
     lorebook_use_group_scoring: bool | None = None
+    active_preset_id: str | None = Field(default=None, max_length=128)
+    lorebook_vector_enabled: bool | None = None
+    lorebook_vector_top_k: int | None = Field(default=None, ge=1, le=20)
+    lorebook_vector_threshold: float | None = Field(default=None, ge=0.05, le=0.99)
+    auto_summarize_enabled: bool | None = None
+    auto_summarize_every: int | None = Field(default=None, ge=4, le=200)
+    summary_prompt: str | None = Field(default=None, max_length=4000)
     main_prompt: str | None = Field(default=None, max_length=20000)
     jailbreak_prompt: str | None = Field(default=None, max_length=20000)
     nsfw_prompt: str | None = Field(default=None, max_length=20000)
@@ -369,8 +441,10 @@ class SettingsPatch(BaseModel):
     share_active_window: bool | None = None
     avatar_pack_id: str | None = Field(default=None, min_length=1, max_length=120)
     voice_enabled: bool | None = None
-    tts_provider: Literal["edge", "kokoro", "elevenlabs", "gpt_sovits"] | None = None
+    tts_provider: Literal["edge", "kokoro", "elevenlabs", "gpt_sovits", "local"] | None = None
     tts_voice: str | None = Field(default=None, max_length=200)
+    local_tts_model_id: str | None = Field(default=None, max_length=128)
+    local_tts_speed: float | None = Field(default=None, ge=0.5, le=2.0)
     kokoro_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
     kokoro_voice: str | None = Field(default=None, max_length=200)
     elevenlabs_api_key: str | None = Field(default=None, max_length=4000)
@@ -386,6 +460,7 @@ class SettingsPatch(BaseModel):
     legacy_persona_enabled: bool | None = None
     gemini_api_key: str | None = Field(default=None, max_length=4000)
     live_model: str | None = Field(default=None, min_length=1, max_length=250)
+    live_profile_id: str | None = Field(default=None, max_length=64)
     live_voice: str | None = Field(default=None, min_length=1, max_length=100)
     live_auto_start: bool | None = None
     live_continuous_screen: bool | None = None
@@ -414,11 +489,14 @@ class SettingsPatch(BaseModel):
     translate_api_key: str | None = Field(default=None, max_length=4000)
     translate_target_lang: str | None = Field(default=None, max_length=24)
     ui_language: str | None = Field(default=None, max_length=16)
+    active_theme_id: str | None = Field(default=None, max_length=128)
+    theme_custom_css_enabled: bool | None = None
 
 
 class CompanionControl(BaseModel):
-    action: Literal["start_live", "start_live_full", "stop_live", "ptt_start", "ptt_stop", "mic_start", "mic_stop", "install_whisper", "check_screen", "share_screen", "listen_pc", "stop_screen", "stop_pc", "web_start", "web_login", "web_finish", "web_stop", "poke", "grab", "stop_speaking"]
+    action: Literal["start_live", "start_gemini", "start_live_full", "stop_live", "ptt_start", "ptt_stop", "mic_start", "mic_stop", "install_whisper", "check_screen", "share_screen", "listen_pc", "stop_screen", "stop_pc", "web_start", "web_login", "web_finish", "web_stop", "pat", "poke", "grab", "stop_speaking"]
     text: str = Field(default="", max_length=2000)
+    chat_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ApprovalDecision(BaseModel):
@@ -466,6 +544,13 @@ __all__ = [
     "AgentOpenClawRun",
     "PresetImport",
     "PresetExport",
+    "PresetSave",
+    "PresetRef",
+    "ThemeImport",
+    "ThemeSave",
+    "ThemeRef",
+    "ThemeExport",
+    "ChatSummarySet",
     "MemorySearch",
     "MemoryList",
     "MemoryDelete",
@@ -485,5 +570,8 @@ __all__ = [
     "DataBankSearch",
     "ImageGenerate",
     "TranslateRequest",
+    "TtsModelRegisterPath",
+    "TtsModelRef",
+    "TtsModelTest",
     "SettingsUpdate",
 ]

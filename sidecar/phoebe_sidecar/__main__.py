@@ -64,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
                         secret = settings.get(key)
                         if isinstance(secret, str) and secret:
                             text = text.replace(secret, "[redacted]")
+                    for profile in settings.get("live_profiles", []):
+                        if secret := profile.get("api_key"):
+                            text = text.replace(secret, "[redacted]")
                 except Exception:
                     pass
             record.msg = text

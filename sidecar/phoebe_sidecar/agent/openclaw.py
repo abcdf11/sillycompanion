@@ -29,14 +29,15 @@ OPENCLAW_LIVE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "do_task",
         "description": (
-            "Hand a multi-step computer task to OpenClaw (browser, shell, files, coding, research). "
-            "Requires one-time UI approval if configured. Returns at once; the result arrives later "
-            "as a [Task result] note. Only one OpenClaw task runs at a time."
+            "Hand a LARGE, multi-step autonomous task to OpenClaw (coding, debugging, shell, files, deep research, "
+            "multi-page browser workflows). Prefer fast local PC tools (open_url, open_app, media_control, "
+            "focus_window, click, type_text, press_keys, scroll) for quick 1-2 step actions when available. "
+            "Requires one-time UI approval if configured; returns at once and reports later as a [Task result] note."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "goal": {"type": "STRING", "description": "Clear, complete computer-use goal to execute."},
+                "goal": {"type": "STRING", "description": "Clear, complete multi-step computer-use goal to execute."},
             },
             "required": ["goal"],
         },

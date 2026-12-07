@@ -14,16 +14,168 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
+import re
+import shutil
+import subprocess
 import sys
 import time
 import webbrowser
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote_plus
 
 from .context_watcher import get_active_window_title, is_sensitive_window
 
 logger = logging.getLogger("phoebe.pc")
 
 IS_WIN = sys.platform.startswith("win")
+
+WINDOW_INDEPENDENT_TOOLS: frozenset[str] = frozenset(
+    {"open_url", "open_app", "media_control", "focus_window", "list_windows"}
+)
+
+_DISALLOWED_URL_SCHEMES = ("javascript:", "file:", "data:", "vbscript:", "cmd:", "powershell:")
+_UNSAFE_APP_CHARS = re.compile(r"[&|;><`$]")
+
+_SITE_TEMPLATES: dict[str, tuple[str, str]] = {
+    "youtube": ("https://www.youtube.com/", "https://www.youtube.com/results?search_query="),
+    "google": ("https://www.google.com/", "https://www.google.com/search?q="),
+    "wikipedia": ("https://en.wikipedia.org/", "https://en.wikipedia.org/w/index.php?search="),
+    "github": ("https://github.com/", "https://github.com/search?q="),
+    "reddit": ("https://www.reddit.com/", "https://www.reddit.com/search/?q="),
+    "maps": ("https://www.google.com/maps", "https://www.google.com/maps/search/"),
+}
+
+_WIN_APP_CANDIDATES: dict[str, list[str]] = {
+    "chrome": [
+        "chrome.exe",
+        r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+        r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+        r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+    ],
+    "google chrome": [
+        "chrome.exe",
+        r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+        r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+        r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+    ],
+    "edge": [
+        "msedge.exe",
+        r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+        r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+    ],
+    "microsoft edge": [
+        "msedge.exe",
+        r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+        r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+    ],
+    "firefox": [
+        "firefox.exe",
+        r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+        r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+    ],
+    "notepad": ["notepad.exe"],
+    "calc": ["calc.exe"],
+    "calculator": ["calc.exe"],
+    "explorer": ["explorer.exe"],
+    "file explorer": ["explorer.exe"],
+    "paint": ["mspaint.exe"],
+    "mspaint": ["mspaint.exe"],
+    "terminal": ["wt.exe"],
+    "windows terminal": ["wt.exe"],
+    "wt": ["wt.exe"],
+    "code": ["Code.exe", r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe"],
+    "vscode": ["Code.exe", r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe"],
+    "visual studio code": ["Code.exe", r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe"],
+    "spotify": ["Spotify.exe", r"%AppData%\Spotify\Spotify.exe", "uri:spotify:"],
+    "discord": ["discord.exe", "uri:discord:"],
+    "steam": ["steam.exe", r"%ProgramFiles(x86)%\Steam\steam.exe", "uri:steam:"],
+    "settings": ["uri:ms-settings:"],
+    "task manager": ["taskmgr.exe"],
+    "taskmgr": ["taskmgr.exe"],
+}
+
+_MEDIA_ACTION_KEYS: dict[str, str] = {
+    "play_pause": "playpause",
+    "next": "nexttrack",
+    "prev": "prevtrack",
+    "stop": "mediastop",
+    "volume_up": "volumeup",
+    "volume_down": "volumedown",
+    "mute": "volumemute",
+}
+
+
+def build_target_url(url_or_search: str, site: str = "auto") -> str:
+    """Resolve a direct URL or site-scoped search query safely."""
+    target = (url_or_search or "").strip()
+    low = target.lower()
+    if any(low.startswith(scheme) for scheme in _DISALLOWED_URL_SCHEMES):
+        raise ValueError("Disallowed URL scheme.")
+    mode = (site or "auto").strip().lower()
+    if mode not in ("auto", *_SITE_TEMPLATES):
+        mode = "auto"
+    if low.startswith(("http://", "https://")):
+        return target
+    if mode in _SITE_TEMPLATES:
+        home_url, search_prefix = _SITE_TEMPLATES[mode]
+        if not target:
+            return home_url
+        return search_prefix + quote_plus(target)
+    if not target:
+        raise ValueError("empty url")
+    if " " in target or "." not in target:
+        return "https://www.google.com/search?q=" + quote_plus(target)
+    return "https://" + target
+
+
+def launch_app_fast(name: str, fallback_start_menu: Callable[[str], str] | None = None) -> str:
+    """Launch an app directly via known executables/PATH without Start-menu lag when possible."""
+    clean = (name or "").strip()
+    if not clean or len(clean) > 100:
+        raise ValueError("Invalid application name.")
+    if any(ch in clean for ch in ("\r", "\n", "\x00")) or _UNSAFE_APP_CHARS.search(clean):
+        raise ValueError("Application name contains disallowed characters.")
+
+    if IS_WIN:
+        candidates = list(_WIN_APP_CANDIDATES.get(clean.lower(), []))
+        if clean not in candidates:
+            candidates.append(clean)
+        for cand in candidates:
+            if cand.startswith("uri:"):
+                uri = cand[4:]
+                startfile = getattr(os, "startfile", None)
+                if startfile is not None:
+                    startfile(uri)
+                    return f"launched '{clean}' directly"
+                continue
+            expanded = os.path.expandvars(cand)
+            exe_path: str | None = None
+            if ("\\" in expanded or "/" in expanded) and Path(expanded).is_file():
+                exe_path = expanded
+            elif "\\" not in expanded and "/" not in expanded:
+                exe_path = shutil.which(expanded)
+            if exe_path:
+                subprocess.Popen([exe_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return f"launched '{clean}' directly"
+        if fallback_start_menu is not None:
+            if is_sensitive_window(get_active_window_title()):
+                raise RuntimeError("A sensitive window (passwords/banking/login) is focused; refusing Start-menu fallback.")
+            return fallback_start_menu(clean)
+        raise ValueError(f"Could not find installed app '{clean}'")
+
+    if sys.platform == "darwin":
+        if "/" in clean or "\\" in clean:
+            raise ValueError("Invalid macOS application name.")
+        subprocess.Popen(["open", "-a", clean], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"launched '{clean}' directly"
+
+    exe_path = shutil.which(clean) or shutil.which(clean.lower())
+    if exe_path:
+        subprocess.Popen([exe_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"launched '{clean}' directly"
+    raise ValueError(f"Could not find installed app '{clean}'")
 
 # ----------------------------------------------------------------------
 # Tool declarations (Gemini function-calling schema)
@@ -97,7 +249,10 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         "name": "open_app",
-        "description": "Open an installed app by name using the Start menu search (e.g. 'notepad', 'spotify', 'discord').",
+        "description": (
+            "Instantly launch an installed app by name (e.g. 'chrome', 'notepad', 'spotify', "
+            "'discord', 'code', 'terminal'). Executes in <1s."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {"name": {"type": "STRING"}},
@@ -106,12 +261,50 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         "name": "open_url",
-        "description": "Open a website in the user's default browser, or search the web if given plain words.",
+        "description": (
+            "Instantly (<1s) open a website URL or run a fast search on Google, YouTube, Wikipedia, "
+            "GitHub, Reddit, or Maps in the user's default browser."
+        ),
         "parameters": {
             "type": "OBJECT",
-            "properties": {"url_or_search": {"type": "STRING"}},
+            "properties": {
+                "url_or_search": {"type": "STRING", "description": "Website URL or search query."},
+                "site": {
+                    "type": "STRING",
+                    "enum": ["auto", "google", "youtube", "wikipedia", "github", "reddit", "maps"],
+                    "description": "Optional target site for search queries (default: auto).",
+                },
+            },
             "required": ["url_or_search"],
         },
+    },
+    {
+        "name": "media_control",
+        "description": "Instantly send a system media or volume key (play/pause, next, prev, stop, volume_up, volume_down, mute).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "enum": ["play_pause", "next", "prev", "stop", "volume_up", "volume_down", "mute"],
+                }
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "focus_window",
+        "description": "Bring an open non-sensitive desktop window to the front by partial title match (e.g. 'Chrome', 'Code', 'Spotify').",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {"title": {"type": "STRING", "description": "Substring of the window title to focus."}},
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "list_windows",
+        "description": "List visible non-sensitive desktop window titles so you can see what apps are currently open.",
+        "parameters": {"type": "OBJECT", "properties": {}},
     },
 ]
 
@@ -234,8 +427,8 @@ _VK = {
     "space": 0x20, "pageup": 0x21, "pagedown": 0x22, "end": 0x23, "home": 0x24, "left": 0x25,
     "up": 0x26, "right": 0x27, "down": 0x28, "printscreen": 0x2C, "insert": 0x2D, "delete": 0x2E,
     "del": 0x2E, "win": 0x5B, "windows": 0x5B, "meta": 0x5B, "cmd": 0x5B, "menu": 0x5D,
-    "volumemute": 0xAD, "volumedown": 0xAE, "volumeup": 0xAF, "nexttrack": 0xB0,
-    "prevtrack": 0xB1, "playpause": 0xB3, "mediaplay": 0xB3,
+    "volumemute": 0xAD, "volumedown": 0xAE, "volumeup": 0xAF, "nexttrack": 0xB0, "medianext": 0xB0,
+    "prevtrack": 0xB1, "mediaprev": 0xB1, "mediastop": 0xB2, "playpause": 0xB3, "mediaplaypause": 0xB3, "mediaplay": 0xB3,
     ";": 0xBA, "=": 0xBB, ",": 0xBC, "-": 0xBD, ".": 0xBE, "/": 0xBF, "`": 0xC0,
     "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
 }
@@ -250,6 +443,58 @@ def _vk_for(name: str) -> int | None:
     if len(n) == 1 and (n.isalpha() or n.isdigit()):
         return ord(n.upper())
     return None
+
+
+def _enum_visible_windows() -> list[tuple[int, str]]:
+    """Return [(hwnd, title), ...] for non-empty visible top-level windows (Windows only)."""
+    if not IS_WIN:
+        return []
+    found: list[tuple[int, str]] = []
+    seen_titles: set[str] = set()
+    enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.strip()
+        if not title or title in seen_titles or is_sensitive_window(title):
+            return True
+        seen_titles.add(title)
+        found.append((int(hwnd), title))
+        return len(found) < 40
+
+    proc = enum_proc_t(_cb)
+    user32.EnumWindows(proc, 0)
+    return found
+
+
+def list_visible_windows() -> list[str]:
+    """List visible non-sensitive desktop window titles."""
+    return [title for _hwnd, title in _enum_visible_windows()]
+
+
+def focus_window_by_title(title_query: str) -> str:
+    """Bring the first matching non-sensitive window to the foreground (Windows only)."""
+    if not IS_WIN:
+        raise RuntimeError("focus_window is only supported on Windows.")
+    query = (title_query or "").strip()
+    if not query:
+        raise ValueError("Window title query must not be empty.")
+    low_q = query.lower()
+    for hwnd, title in _enum_visible_windows():
+        if low_q in title.lower():
+            if is_sensitive_window(title) or "phoebe" in title.lower() or "sillycompanion" in title.lower():
+                raise PermissionError("Target window is sensitive or SillyCompanion itself; refusing to focus.")
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            return f"focused window '{title}'"
+    raise ValueError(f"No visible window matching '{query}'")
 
 
 # ----------------------------------------------------------------------
@@ -283,11 +528,12 @@ class PcController:
     def run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not self.enabled:
             return {"ok": False, "error": "The user has PC control switched off. Ask them to enable it."}
-        if not IS_WIN:
+        if not IS_WIN and name not in ("open_url", "open_app", "list_windows"):
             return {"ok": False, "error": "PC control is only supported on Windows."}
-        title = get_active_window_title()
-        if is_sensitive_window(title):
-            return {"ok": False, "error": "A sensitive window (passwords/banking/login) is focused; refusing."}
+        if IS_WIN and name not in WINDOW_INDEPENDENT_TOOLS:
+            title = get_active_window_title()
+            if is_sensitive_window(title):
+                return {"ok": False, "error": "A sensitive window (passwords/banking/login) is focused; refusing."}
         fn = getattr(self, f"_do_{name}", None)
         if fn is None:
             return {"ok": False, "error": f"Unknown tool {name}"}
@@ -390,7 +636,7 @@ class PcController:
         _send(*[_key_input(v, True) for v in reversed(vks)])
         return f"pressed {keys}"
 
-    def _do_open_app(self, name: str) -> str:
+    def _start_menu_open(self, name: str) -> str:
         self._do_press_keys("win")
         time.sleep(0.6)
         self._type_keys(name)
@@ -398,18 +644,35 @@ class PcController:
         self._do_press_keys("enter")
         return f"launched '{name}' via Start search"
 
-    def _do_open_url(self, url_or_search: str) -> str:
-        target = (url_or_search or "").strip()
-        if not target:
-            raise ValueError("empty url")
-        if " " in target or "." not in target:
-            from urllib.parse import quote_plus
+    def _do_open_app(self, name: str) -> str:
+        return launch_app_fast(name, fallback_start_menu=self._start_menu_open)
 
-            target = "https://www.google.com/search?q=" + quote_plus(target)
-        elif not target.startswith(("http://", "https://")):
-            target = "https://" + target
-        webbrowser.open(target)
+    def _do_open_url(self, url_or_search: str, site: str = "auto") -> str:
+        target = build_target_url(url_or_search, site)
+        if not webbrowser.open(target):
+            raise RuntimeError("The default browser could not be opened.")
         return f"opened {target}"
 
+    def _do_media_control(self, action: str) -> str:
+        key = _MEDIA_ACTION_KEYS.get((action or "").strip().lower())
+        if not key:
+            raise ValueError(f"Unknown media action '{action}'")
+        return self._do_press_keys(key)
 
-__all__ = ["PcController", "TOOL_DECLARATIONS"]
+    def _do_list_windows(self) -> str:
+        titles = list_visible_windows()
+        return "\n".join(titles) or "(no visible windows)"
+
+    def _do_focus_window(self, title: str) -> str:
+        return focus_window_by_title(title)
+
+
+__all__ = [
+    "PcController",
+    "TOOL_DECLARATIONS",
+    "WINDOW_INDEPENDENT_TOOLS",
+    "build_target_url",
+    "focus_window_by_title",
+    "launch_app_fast",
+    "list_visible_windows",
+]

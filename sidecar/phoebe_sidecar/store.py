@@ -161,6 +161,21 @@ CREATE TABLE IF NOT EXISTS databank_docs (
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS presets (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    kind       TEXT NOT NULL DEFAULT 'chat_completion',
+    data_json  TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS themes (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    data_json  TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -1177,6 +1192,125 @@ class Store:
     def delete_databank_doc(self, doc_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM databank_docs WHERE id=?", (doc_id,))
+
+    def list_presets(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM presets ORDER BY updated_at DESC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "kind": r["kind"],
+                "data": json.loads(r["data_json"] or "{}"),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def get_preset(self, preset_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._db.execute("SELECT * FROM presets WHERE id=?", (preset_id,)).fetchone()
+        if r is None:
+            return None
+        return {
+            "id": r["id"],
+            "name": r["name"],
+            "kind": r["kind"],
+            "data": json.loads(r["data_json"] or "{}"),
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    def save_preset(
+        self,
+        *,
+        name: str,
+        data: dict[str, Any],
+        kind: str = "chat_completion",
+        preset_id: str | None = None,
+    ) -> str:
+        now = time.time()
+        pid = preset_id or new_id()
+        clean_name = (name or "Preset").strip()[:120] or "Preset"
+        encoded = json.dumps(data or {}, ensure_ascii=False)
+        with self._lock:
+            exists = self._db.execute("SELECT 1 FROM presets WHERE id=?", (pid,)).fetchone()
+            if exists:
+                self._db.execute(
+                    "UPDATE presets SET name=?, kind=?, data_json=?, updated_at=? WHERE id=?",
+                    (clean_name, kind, encoded, now, pid),
+                )
+            else:
+                self._db.execute(
+                    "INSERT INTO presets(id, name, kind, data_json, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+                    (pid, clean_name, kind, encoded, now, now),
+                )
+        return pid
+
+    def delete_preset(self, preset_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM presets WHERE id=?", (preset_id,))
+
+    def list_themes(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM themes ORDER BY updated_at DESC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "builtin": False,
+                "data": json.loads(r["data_json"] or "{}"),
+                "warnings": [],
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def get_theme(self, theme_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._db.execute("SELECT * FROM themes WHERE id=?", (theme_id,)).fetchone()
+        if r is None:
+            return None
+        return {
+            "id": r["id"],
+            "name": r["name"],
+            "builtin": False,
+            "data": json.loads(r["data_json"] or "{}"),
+            "warnings": [],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    def save_theme(
+        self,
+        *,
+        name: str,
+        data: dict[str, Any],
+        theme_id: str | None = None,
+    ) -> str:
+        now = time.time()
+        tid = theme_id or new_id()
+        clean_name = (name or "Theme").strip()[:120] or "Theme"
+        encoded = json.dumps(data or {}, ensure_ascii=False)
+        with self._lock:
+            exists = self._db.execute("SELECT 1 FROM themes WHERE id=?", (tid,)).fetchone()
+            if exists:
+                self._db.execute(
+                    "UPDATE themes SET name=?, data_json=?, updated_at=? WHERE id=?",
+                    (clean_name, encoded, now, tid),
+                )
+            else:
+                self._db.execute(
+                    "INSERT INTO themes(id, name, data_json, created_at, updated_at) VALUES(?,?,?,?,?)",
+                    (tid, clean_name, encoded, now, now),
+                )
+        return tid
+
+    def delete_theme(self, theme_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM themes WHERE id=?", (theme_id,))
 
 
 __all__ = ["Store", "Message", "new_id"]

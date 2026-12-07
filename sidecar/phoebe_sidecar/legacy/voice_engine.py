@@ -153,6 +153,7 @@ class VoiceEngine(QObject):
         # STT / VAD state
         self._whisper_model: Any = None
         self._audio_queue: queue.Queue[np.ndarray] = queue.Queue()
+        self._queue_for_stt = enable_stt
         self._mic_stream: Any = None
         self._mic_available = False
         self.input_device: str = ""
@@ -544,12 +545,15 @@ class VoiceEngine(QObject):
                 buf = np.concatenate((_pending[0], mono))
                 while buf.size >= CHUNK_SAMPLES:
                     chunk = buf[:CHUNK_SAMPLES].copy()
-                    with self._state_lock:
-                        ptt_on = self._ptt_active
-                    if ptt_on:
-                        with self._ptt_capture_lock:
-                            self._ptt_chunks.append(chunk)
-                    self._audio_queue.put(chunk)
+                    state_lock = getattr(self, "_state_lock", None)
+                    if state_lock is not None:
+                        with state_lock:
+                            ptt_on = bool(getattr(self, "_ptt_active", False))
+                        if ptt_on:
+                            with self._ptt_capture_lock:
+                                self._ptt_chunks.append(chunk)
+                    if getattr(self, "_queue_for_stt", True):
+                        self._audio_queue.put(chunk)
                     buf = buf[CHUNK_SAMPLES:]
                 _pending[0] = buf
 

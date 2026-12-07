@@ -84,7 +84,9 @@ and what is left. Mark the item's heading below with its status too.
 | 1a | Done | Opt-in `share_active_window` setting (default off, paused by Blindfold, Studio toggle under Companion -> Life on your desktop). Rust `active_window.rs` polls the foreground title at 1 Hz only while the pet enables it (`set_active_window_sharing`), ignores its own pid, needs 2 stable polls, filters sensitive titles; emits `pet://active-window`; `PetWindow.tsx` forwards `context.active_window`. Sidecar re-filters (`privacy.py`), ignores titles when off/blindfolded and clears the stored title when either changes. Windows only; macOS/Linux report nothing yet. Chose 1 Hz polling over `SetWinEventHook` (cheaper to keep correct; reads nothing while off). | `tests/test_workstream1.py` (filter, opt-in/blindfold gating, `app_change` firing, `{{active_window}}`), Rust `active_window::tests` |
 | 1b | Done | Heartbeat `chat` action calls `hub.launch(..., cue=...)`; the cue is a one-off system message (`proactiveCue`) appended to that prompt only, never stored; skipped while a reply is generating. | `test_heartbeat_chat_speaks_first_without_a_fake_user_message` |
 | 1c | Done | `clickthrough.rs::poll_interval`: 50 ms while walking / hop or perch check due / cursor within 240 logical px (or fast enough to arrive within one slow poll); 250 ms otherwise and while hidden. | Rust `clickthrough::tests::polling_is_fast_only_when_something_can_change`; smoke UI |
-| 1d | Open | Installer not rebuilt yet; `SillyCompanion_0.3.0_x64-setup.exe` predates 1a–1c. Order: quit any running SillyCompanion (a running `target\release\sillycompanion.exe` locks the build), run `sidecar/tools/build_sidecar.py` (the sidecar changed: `privacy.py`, `app.py`), then `npm run build`, then `sidecar/tools/check_frozen.py`. | — |
+| 3 (partial) | Fix | The Live2D fallback no longer draws the model's texture atlas (it looked like scattered parts); it shows a card naming what is missing (usually Cubism Core, uploaded in Avatars). Real rendering still needs the user-supplied `live2dcubismcore.min.js`; workstream 3 stays open. | `npm run build:web` |
+| 1d | Done | Rebuilt the frozen sidecar (`build_sidecar.py`) and the NSIS installer `SillyCompanion_0.3.1_x64-setup.exe` (`npm run build`; `tauri.windows.conf.json` now limits Windows bundles to NSIS, because the MSI step failed unpacking WiX with access denied). Fixed `check_frozen.py`, which was stale: slash commands moved to `workbench/stscript.py`, `cmd in (...)` constants are tuples, and on Windows the sidecar exits when its parent process dies (not when stdin closes), so the check now runs it under a stand-in supervisor and asserts it exits when that parent exits. Build tips: quit any running SillyCompanion first (it locks `target
+elease\sillycompanion.exe`); if makensis reports the setup file in use, antivirus is scanning it, so retry. | `sidecar/tools/check_frozen.py` passed |
 
 Full suite after 1a–1c: 73 pytest, 8 cargo tests, `npm run build:web`, `npm run check:reference -- <path to sillytavern_ref>` (the script's default path is relative to `studio/`, so pass the reference path), `tools/smoke_ui.py` (screenshots restored).
 
@@ -119,7 +121,7 @@ pet window or the pet is moving/perching; back off to ~250 ms when the cursor is
 and nothing is animating. Done when behaviour is unchanged and a unit test covers the
 interval selection.
 
-**1d. Rebuild the installer** — ⏳ Open. with `npm run build` after 1a–1c and confirm the frozen
+**1d. Rebuild the installer** — ✅ Done. with `npm run build` after 1a–1c and confirm the frozen
 sidecar starts (`sidecar/tools/check_frozen.py`).
 
 ### 2. Validate tool calling on real models
