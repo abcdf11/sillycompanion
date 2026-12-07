@@ -22,7 +22,7 @@ def main() -> int:
         "--specpath", str(ROOT / "build"), "--paths", str(ROOT),
         "--collect-all", "litellm", "--collect-all", "tiktoken",
         "--collect-all", "tiktoken_ext", "--hidden-import", "tiktoken_ext.openai_public",
-        "--collect-data", "phoebe_sidecar", "--hidden-import", "uvicorn.logging",
+        "--collect-data", "phoebe_sidecar", "--collect-submodules", "phoebe_sidecar", "--hidden-import", "uvicorn.logging",
         "--hidden-import", "sounddevice", "--collect-all", "_sounddevice_data",
         "--collect-all", "ctranslate2", "--collect-all", "onnxruntime",
         "--collect-data", "faster_whisper", "--exclude-module", "pytest", "--exclude-module", "_pytest",
