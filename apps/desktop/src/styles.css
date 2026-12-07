@@ -39,3 +39,4 @@
 .sprite-cell.selected{background:#2d2544;border-color:#c1aeef;color:#fff}
 .sprite-preview{border:1px solid #34384c;border-radius:12px;background:#11131e;flex-shrink:0}
 .pet-avatar:focus-visible{outline:2px solid #c1aeef;outline-offset:4px;border-radius:20px}
+.tool-steps{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:6px}.tool-step{display:flex;gap:8px;align-items:flex-start;font-size:11px;color:#9ea4b8;border:1px solid #2c3040;border-radius:8px;padding:6px 9px;background:#151926}.tool-step code{color:#c9b8ef}.tool-step pre{margin:6px 0 0;padding:8px;font-size:10px}.tool-icon{width:16px;text-align:center;font-weight:700;color:#9aa3b8}.tool-step.done .tool-icon{color:#8bc7a9}.tool-step.denied .tool-icon,.tool-step.stopped .tool-icon{color:#d7ad78}.tool-step.error .tool-icon{color:#e58a9c}.tool-step.running .tool-icon{color:#c1aeef}.tool-status{color:#6f7890;margin-left:6px}.inspector-summary .warning{color:#e6b980}

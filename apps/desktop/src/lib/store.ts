@@ -67,6 +67,15 @@ export const useApp = create<AppState>((set) => ({
     let chat = snapshot.active_chat;
     if (event.type === 'chat.message' || event.type === 'chat.done') chat = replaceMessage(chat, event.payload.message);
     if (event.type === 'chat.token') chat = { ...chat, messages: chat.messages.map(m => m.id === event.payload.message_id ? { ...m, text: m.text + event.payload.delta } : m) };
+    if (event.type === 'chat.tool') {
+      const step = event.payload.step;
+      chat = { ...chat, messages: chat.messages.map(m => {
+        if (m.id !== event.payload.message_id) return m;
+        const steps = m.tool_steps ?? [];
+        const known = steps.some(s => s.id === step.id);
+        return { ...m, tool_steps: known ? steps.map(s => s.id === step.id ? step : s) : [...steps, step] };
+      }) };
+    }
     if (event.type === 'chat.deleted') chat = { ...chat, messages: chat.messages.filter(m => m.id !== event.payload.message_id) };
     return { generating, snapshot: { ...snapshot, active_chat: chat } };
   }),

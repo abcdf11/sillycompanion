@@ -135,10 +135,22 @@ Reference: `public/scripts/macros/definitions/{core,chat,time,state,env}-macros.
 Phoebe implements the common character/user/persona/time/date/original/active-window
 macros, comments, trim/newline, random choice and dice. The checked reference supports
 double-colon arguments; a failing fixture exposed `{{roll::1d1}}` in Claude's code and
-that case is now fixed. Full macro registry parity (variables, deterministic pick,
-chat/group state, nesting and evaluation timing) remains open.
+that case is now fixed.
 
-Slash commands are **not implemented** in M1. Add an explicit command registry; never
+Variable macros follow `public/scripts/variables.js` and
+`macros/definitions/variable-macros.js` (`macro_vars.py`): local variables in
+`chat_metadata.variables` (so they round-trip through JSONL export/import) and global
+variables, with `setvar`/`getvar`/`addvar`/`incvar`/`decvar`/`hasvar` (`varexists`)/
+`deletevar` (`flushvar`), keyed `setvarkey`/`getvarkey` (`*index` aliases) and the
+`*globalvar` forms. `get` returns numbers for numeric values, `add` appends to JSON
+arrays, adds numbers or concatenates text, and `inc`/`dec` return the new value.
+`{{pick}}` is deterministic per chat and position. Macros evaluate strictly left to
+right with arguments expanded first (`{{setvar::a::{{user}}}}{{getvar::a}}`), covered by
+`tests/test_macro_vars.py`. Still open: the full registry (chat/group state macros,
+instruct-mode macros and the reference's exact evaluation-timing edge cases).
+
+Slash commands `/walk`, `/emote`, `/roll`, `/check-screen` and `/clear` (plus Phoebe's `/agent` and `/task`) are
+implemented in `app.py` as an explicit command list; text never reaches a shell. Original guidance: never
 route arbitrary text to a shell. `/emote` and `/roll` are local actions; `/clear` should
 start a new conversation while preserving history; `/walk` calls the renderer/physics
 adapter. `/check-screen` goes through the permission broker. ST script expressions and
@@ -151,7 +163,7 @@ HTML are not evaluated: card/message text is rendered as React text nodes.
 | Character editor | Implemented in M2 (`character.get`, `character.update`, `CharacterEditor.tsx`) | Preserves unknown top-level, `data.*`, and `extensions.*` fields round-trip |
 | Renderer packs | Implemented in M3 (`avatars.py`, `AvatarPacksPanel.tsx`, `LayeredRenderer.tsx`, `SpriteRenderer.tsx`, lazy `Live2DRenderer.tsx`, lazy WebGL2 `VrmRenderer.tsx`) | Renderers never import providers or desktop IPC; Live2D full mesh deformation requires optional Cubism Core SDK |
 | Physics/perching | Implemented in M3 (`perching.rs`, `clickthrough.rs`, `pet_perch`, `pet_reduced_motion`) | Mixed DPI & multi-monitor geometry tested; anonymous bounds only, no active-window title capture |
-| MCP | Implemented in M4 (`agent/mcp_client.py`, `AgentPanel.tsx`) | Pure stdio JSON-RPC 2.0, redacted env, timeouts, 16k output cap; untrusted tool output cannot grant permissions |
+| MCP | Implemented in M4 (`agent/mcp_client.py`, `AgentPanel.tsx`); model-driven calls via native function calling (`agent/tools.py`) | Pure stdio JSON-RPC 2.0, redacted env, timeouts, 16k output cap; every model call is approval-gated; untrusted tool output cannot grant permissions |
 | Approval broker | Implemented in M4 (`agent/permissions.py`, `AgentApprovalToast`) | Immutable `call_id`, `args_hash`, `task_id`, expiry, one-time grant; deny/timeout executes nothing |
 | Task log | Implemented in M4 (`agent_tasks` / `agent_events` in `store.py`) | Distinguishes `proposal`, `approval_requested`, `approval_decided`, `tool_executed`, `tool_denied` |
 | Heartbeat | Implemented in M4 (`agent/heartbeat.py`) | OFF by default; quiet hours, cooldowns, deduplication, blindfold suppression; no focus stealing |

@@ -45,7 +45,25 @@ class LlmSettings:
         return cls(**fields)
 
 
-def _kwargs(cfg: LlmSettings, messages: list[dict[str, str]]) -> dict[str, Any]:
+def supports_tools(cfg: LlmSettings) -> bool:
+    """Whether LiteLLM will actually forward ``tools`` for this route.
+
+    LiteLLM silently drops unsupported params (``drop_params``), e.g. ``tools`` on the
+    plain ``ollama/`` route (``ollama_chat/`` supports them), so check before relying on it.
+    """
+    provider, _, model = cfg.model.partition("/")
+    if not model:
+        return False
+    try:
+        import litellm
+
+        params = litellm.get_supported_openai_params(model=model, custom_llm_provider=provider) or []
+    except Exception:
+        return False
+    return "tools" in params
+
+
+def _kwargs(cfg: LlmSettings, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     kw: dict[str, Any] = {
         "model": cfg.model,
         "messages": messages,
@@ -57,6 +75,9 @@ def _kwargs(cfg: LlmSettings, messages: list[dict[str, str]]) -> dict[str, Any]:
         "timeout": 300 if "openclaw" in cfg.model.lower() else 90,
         "num_retries": 0,
     }
+    if tools:
+        kw["tools"] = tools
+        kw["tool_choice"] = "auto"
     if cfg.frequency_penalty:
         kw["frequency_penalty"] = cfg.frequency_penalty
     if cfg.presence_penalty:
@@ -83,15 +104,91 @@ def _kwargs(cfg: LlmSettings, messages: list[dict[str, str]]) -> dict[str, Any]:
     return kw
 
 
-def request_preview(cfg: LlmSettings, messages: list[dict[str, str]]) -> dict[str, Any]:
+def request_preview(
+    cfg: LlmSettings, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """Exact input to LiteLLM, with transport credentials omitted."""
-    return {key: value for key, value in _kwargs(cfg, messages).items() if key != "api_key"}
+    return {key: value for key, value in _kwargs(cfg, messages, tools).items() if key != "api_key"}
 
 
 async def stream_chat(
     cfg: LlmSettings, messages: list[dict[str, str]], cancel: asyncio.Event | None = None
 ) -> AsyncIterator[str]:
     """Yield text deltas. Raises on provider errors (with a readable message)."""
+    async for chunk in _stream_chunks(cfg, messages, cancel):
+        try:
+            delta = chunk.choices[0].delta.content
+        except (AttributeError, IndexError):
+            delta = None
+        if delta:
+            yield delta
+
+
+async def stream_chat_events(
+    cfg: LlmSettings,
+    messages: list[dict[str, Any]],
+    cancel: asyncio.Event | None = None,
+    tools: list[dict[str, Any]] | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Stream one model turn as events.
+
+    Yields ``{"type": "text", "delta": str}`` while streaming, then at most one
+    ``{"type": "tool_calls", "calls": [{"id", "name", "arguments"}]}`` (arguments is the
+    raw JSON string the model produced) and finally ``{"type": "usage", ...}`` when the
+    provider reports measured token usage.
+    """
+    calls: dict[int, dict[str, str]] = {}
+    usage: dict[str, Any] | None = None
+    async for chunk in _stream_chunks(cfg, messages, cancel, tools):
+        u = getattr(chunk, "usage", None)
+        if u:
+            usage = {
+                "prompt_tokens": getattr(u, "prompt_tokens", None),
+                "completion_tokens": getattr(u, "completion_tokens", None),
+                "total_tokens": getattr(u, "total_tokens", None),
+            }
+        try:
+            delta = chunk.choices[0].delta
+        except (AttributeError, IndexError):
+            continue
+        text = getattr(delta, "content", None)
+        if text:
+            yield {"type": "text", "delta": text}
+        for tc in getattr(delta, "tool_calls", None) or []:
+            index = getattr(tc, "index", None)
+            if index is None:
+                index = len(calls)
+            slot = calls.setdefault(int(index), {"id": "", "name": "", "arguments": ""})
+            if getattr(tc, "id", None):
+                slot["id"] = str(tc.id)
+            fn = getattr(tc, "function", None)
+            if fn is not None:
+                name = getattr(fn, "name", None)
+                if name:
+                    # most providers send the whole name once; some repeat it on every
+                    # chunk; a few split it. Repeats of the full name are ignored.
+                    if not slot["name"]:
+                        slot["name"] = str(name)
+                    elif str(name) != slot["name"]:
+                        slot["name"] += str(name)
+                if getattr(fn, "arguments", None):
+                    slot["arguments"] += str(fn.arguments)
+    if calls:
+        ordered = [calls[i] for i in sorted(calls)]
+        for i, call in enumerate(ordered):
+            call["id"] = call["id"] or f"call_{i}"
+        yield {"type": "tool_calls", "calls": [c for c in ordered if c["name"]]}
+    if usage:
+        yield {"type": "usage", **usage}
+
+
+async def _stream_chunks(
+    cfg: LlmSettings,
+    messages: list[dict[str, Any]],
+    cancel: asyncio.Event | None = None,
+    tools: list[dict[str, Any]] | None = None,
+) -> AsyncIterator[Any]:
+    """Raw LiteLLM stream chunks, cancellable even before the provider answers."""
     import litellm  # imported lazily: it is slow to import and big
 
     litellm.suppress_debug_info = True
@@ -111,7 +208,7 @@ async def stream_chat(
                 return None
             return await pending
 
-        resp = await wait_or_stop(litellm.acompletion(**_kwargs(cfg, messages)))
+        resp = await wait_or_stop(litellm.acompletion(**_kwargs(cfg, messages, tools)))
         if resp is None:
             return
         iterator = resp.__aiter__()
@@ -122,12 +219,7 @@ async def stream_chat(
                 break
             if chunk is None:
                 break
-            try:
-                delta = chunk.choices[0].delta.content
-            except (AttributeError, IndexError):
-                delta = None
-            if delta:
-                yield delta
+            yield chunk
     finally:
         for task in (pending, stopper):
             if task is not None:
@@ -157,4 +249,4 @@ def friendly_error(exc: BaseException) -> str:
     return "The model request failed. Check the model, endpoint and provider settings."
 
 
-__all__ = ["LlmSettings", "stream_chat", "friendly_error"]
+__all__ = ["LlmSettings", "stream_chat", "stream_chat_events", "supports_tools", "friendly_error"]

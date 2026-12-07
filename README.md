@@ -69,12 +69,13 @@ Milestone 3 (SillyCompanion v0.3.0) adds:
 Milestone 4 adds:
 - Scoped one-time permission & approval broker (`agent/permissions.py`) with immutable `call_id`, `task_id`, canonical `args_hash`, and expiry; deny/timeout executes nothing.
 - Built-in pure `asyncio` stdio JSON-RPC 2.0 MCP client & tool registry (`agent/mcp_client.py`) with redacted `env`, timeouts, and 16 KiB output caps.
+- Native agent tool calling (`agent/tools.py`): the chat model calls connected MCP tools through LiteLLM function calling in a bounded loop (6 tool turns); every call needs UI approval, results return as untrusted data, and each step is shown in the chat (`chat.tool`) and audited.
 - Asynchronous heartbeat scheduler (`agent/heartbeat.py`, OFF by default) with quiet hours, cooldowns, deduplication, and `interval`/`idle`/`app_change` triggers.
 - Opt-in task-scoped screen vision (`agent/vision.py`) blocked by Blindfold and revoked immediately after capture, plus durable SQLite task/event audit logs and the **Agent & MCP** Studio tab (`AgentPanel.tsx`).
 - OpenClaw computer-use agent gateway (`agent/openclaw.py`) behind `PermissionBroker` approvals, `/agent` & `/task` chat commands, and Gemini Live `do_task`/`task_status` tool hooks.
 - Selectable Gemini Live model & voice presets (`CompanionPanel.tsx`), serialized click-to-toggle Whisper STT mic + VAD fallback, and `pagehide`/`pageshow` reload resilience across both windows. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete system architecture and wire contracts.
 
-Pending: LanceDB episodic vector memory, Kokoro/ElevenLabs/GPT-SoVITS TTS adapters, signing and platform releases.
+Pending: LanceDB episodic vector memory, Kokoro/ElevenLabs/GPT-SoVITS TTS adapters, real Live2D (Cubism) and VRM (three-vrm) rendering (current renderers are previews), active-window events for app-change triggers, lorebook inclusion groups, signing and platform releases.
 See the [source-backed parity map](docs/SILLYTAVERN_COMPATIBILITY.md).
 
 ## Scaffold and run Milestone 1

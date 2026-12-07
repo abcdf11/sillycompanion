@@ -153,6 +153,7 @@ class Message:
             "emotion": self.meta.get("emotion"),
             "actions": self.meta.get("actions", []),
             "created_at": self.created_at,
+            **({"tool_steps": self.meta["tool_steps"]} if self.meta.get("tool_steps") else {}),
         }
 
 

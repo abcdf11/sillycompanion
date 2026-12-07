@@ -27,7 +27,7 @@ from . import __version__
 from .agent import AgentRuntime
 from .avatars import BUILTIN_PACK_ID, AvatarPackError, AvatarPackStore
 from .cards import CardError, normalize_card, parse_card_bytes, safe_filename, to_v2, write_png_card
-from .llm import LlmSettings, friendly_error, request_preview, stream_chat
+from .llm import LlmSettings, friendly_error, request_preview, stream_chat, stream_chat_events, supports_tools
 from .lorebook import ScanContext, evaluate_lorebooks, normalize_book_entries
 from .prompt import (
     DEFAULT_PROMPT_BLOCKS,
@@ -77,6 +77,7 @@ from .protocol import (
     make,
 )
 from .macro_vars import MacroVariables
+from .agent.tools import TOOL_USE_GUIDANCE, build_tool_specs, parse_arguments, result_for_model, step_status
 from .store import Message, Store
 from .companion import CompanionRuntime
 from .tags import TagStream
@@ -147,6 +148,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 SECRET_KEYS = {"api_key", "gemini_api_key", "openclaw_token"}
 GLOBAL_VARIABLES_KEY = "global_variables"
+MAX_TOOL_STEPS = 6  # model turns that may call tools before it must answer in text
 
 
 class Hub:
@@ -392,14 +394,24 @@ class Hub:
         # persist {{setvar}}/{{incvar}}... side effects after the lorebook's own meta write
         self.save_variables(chat_id, pctx.variables)  # type: ignore[arg-type]
         prompt = list(assembly.messages)
+        cfg = LlmSettings.from_settings(s)
+        tool_specs: list[dict[str, Any]] = []
+        tool_targets: dict[str, Any] = {}
+        tool_note: str | None = None
         if s.get("agent_tool_instructions", True):
-            tool_block = self.agent.mcp.tool_instructions_block()
-            if tool_block:
-                prompt.insert(1, PromptMessage("system", tool_block, "agentTools"))
+            connected = self.agent.mcp.list_tools()
+            if connected and supports_tools(cfg):
+                tool_specs, tool_targets = build_tool_specs(connected)
+                prompt.insert(1, PromptMessage("system", TOOL_USE_GUIDANCE, "agentTools"))
+            elif connected:
+                tool_note = (
+                    f"MCP tools are connected, but the model route '{cfg.model}' does not support tool "
+                    "calling in LiteLLM, so no tools were offered (for Ollama use the ollama_chat/ prefix)."
+                )
         legacy_context = self.companion.persona()
         if legacy_context:
             prompt.insert(1, PromptMessage("system", legacy_context, "legacyPersona"))
-        wire = [{"role": m.role, "content": m.content} for m in prompt]
+        wire: list[dict[str, Any]] = [{"role": m.role, "content": m.content} for m in prompt]
         self.last_prompt[chat_id] = {
             "chat_id": chat_id,
             "messages": [{"role": m.role, "content": m.content, "identifier": m.identifier} for m in prompt],
@@ -407,7 +419,9 @@ class Hub:
             "budget": assembly.budget,
             "lorebook": lore_result.inspector_report(),
             "model": s.get("model"),
-            "request": request_preview(LlmSettings.from_settings(s), wire),
+            "request": request_preview(cfg, wire, tool_specs or None),
+            "tools": sorted(tool_targets),
+            "tool_note": tool_note,
         }
 
         if target is None:
@@ -424,18 +438,117 @@ class Hub:
         stopped = False
         error: str | None = None
         last_flush = 0.0
+        tool_steps: list[dict[str, Any]] = []
+        agent_task: list[str] = []  # lazily created audit task id
+
+        def meta() -> dict[str, Any]:
+            out: dict[str, Any] = {"emotion": tags.emotion, "actions": list(tags.actions)}
+            if tool_steps:
+                out["tool_steps"] = [dict(step) for step in tool_steps]
+            return out
+
+        async def on_delta(delta: str) -> None:
+            nonlocal last_flush
+            visible, events = tags.feed(delta)
+            self.live_messages[msg.id] = {**msg.view(), "text": tags.visible, **meta()}
+            for ev in events:
+                await self.broadcast(f"avatar.{ev.kind}", {ev.kind: ev.value, "chat_id": chat_id})
+            if visible:
+                await self.broadcast("chat.token", {"chat_id": chat_id, "message_id": msg.id, "delta": visible})
+            loop_time = asyncio.get_running_loop().time()
+            if loop_time - last_flush > 1.0:  # persist progress periodically
+                last_flush = loop_time
+                self.store.set_swipe(msg.id, swipe_index, tags.visible, meta())
+
+        async def publish_step(step: dict[str, Any]) -> None:
+            self.live_messages[msg.id] = {**msg.view(), "text": tags.visible, **meta()}
+            await self.broadcast("chat.tool", {"chat_id": chat_id, "message_id": msg.id, "step": dict(step)})
+
+        async def run_tool(call: dict[str, Any]) -> str:
+            """Execute one model tool call (approval-gated) and return the tool message text."""
+            target = tool_targets.get(call["name"])
+            args, arg_error = parse_arguments(call.get("arguments", ""))
+            step = {
+                "id": call["id"],
+                "tool": target.qualified_name if target else call["name"],
+                "arguments": (call.get("arguments") or "{}")[:400],
+                "status": "running",
+                "preview": "",
+            }
+            tool_steps.append(step)
+            await publish_step(step)
+            if target is None:
+                result: dict[str, Any] = {"allowed": True, "error": f"Unknown tool '{call['name']}'."}
+            elif arg_error:
+                result = {"allowed": True, "error": arg_error}
+            else:
+                if not agent_task:
+                    agent_task.append(self.store.create_agent_task("chat", "Tool use while chatting"))
+                    await self.agent.publish()
+                job = asyncio.ensure_future(
+                    self.agent.mcp.execute_tool(target.server_id, target.tool_name, args or {}, task_id=agent_task[0])
+                )
+                stop_wait = asyncio.ensure_future(cancel.wait())
+                done, _ = await asyncio.wait({job, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+                stop_wait.cancel()
+                if job not in done:
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+                    result = {"allowed": False, "error": "Stopped by the user."}
+                else:
+                    try:
+                        result = job.result()
+                    except Exception as exc:  # disconnected server, protocol error...
+                        result = {"allowed": True, "error": str(exc)[:300]}
+            step["status"] = "stopped" if cancel.is_set() else step_status(result)
+            step["preview"] = str(result.get("error") or result.get("text") or "")[:240]
+            await publish_step(step)
+            return result_for_model(result)
+
+        async def agent_loop() -> None:
+            for turn in range(MAX_TOOL_STEPS + 1):
+                offer = tool_specs if turn < MAX_TOOL_STEPS else None
+                calls: list[dict[str, Any]] = []
+                step_text: list[str] = []
+                async for ev in stream_chat_events(cfg, wire, cancel, offer):
+                    if ev["type"] == "text":
+                        if not step_text and turn > 0 and tags.visible:
+                            await on_delta("\n\n")
+                        step_text.append(ev["delta"])
+                        await on_delta(ev["delta"])
+                    elif ev["type"] == "tool_calls":
+                        calls = ev["calls"]
+                    elif ev["type"] == "usage":
+                        usage = self.last_prompt[chat_id].setdefault(
+                            "usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "measured": True}
+                        )
+                        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                            if isinstance(ev.get(key), int):
+                                usage[key] += ev[key]
+                if cancel.is_set() or not calls:
+                    return
+                wire.append(
+                    {
+                        "role": "assistant",
+                        "content": "".join(step_text) or None,
+                        "tool_calls": [
+                            {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c.get("arguments") or "{}"}}
+                            for c in calls
+                        ],
+                    }
+                )
+                for call in calls:
+                    content = await run_tool(call)
+                    wire.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+                    if cancel.is_set():
+                        return
+
         try:
-            async for delta in stream_chat(LlmSettings.from_settings(s), wire, cancel):
-                visible, events = tags.feed(delta)
-                self.live_messages[msg.id] = {**msg.view(), "text": tags.visible, "emotion": tags.emotion, "actions": list(tags.actions)}
-                for ev in events:
-                    await self.broadcast(f"avatar.{ev.kind}", {ev.kind: ev.value, "chat_id": chat_id})
-                if visible:
-                    await self.broadcast("chat.token", {"chat_id": chat_id, "message_id": msg.id, "delta": visible})
-                loop_time = asyncio.get_running_loop().time()
-                if loop_time - last_flush > 1.0:  # persist progress periodically
-                    last_flush = loop_time
-                    self.store.set_swipe(msg.id, swipe_index, tags.visible, {"emotion": tags.emotion, "actions": tags.actions})
+            if tool_specs:
+                await agent_loop()
+            else:
+                async for delta in stream_chat(cfg, wire, cancel):
+                    await on_delta(delta)
             stopped = cancel.is_set()
         except Exception as exc:  # provider / network errors
             err_text = str(exc)[:300]
@@ -448,10 +561,18 @@ class Hub:
         tail = tags.finish()
         if tail:
             await self.broadcast("chat.token", {"chat_id": chat_id, "message_id": msg.id, "delta": tail})
-        final = self.store.set_swipe(msg.id, swipe_index, tags.visible, {"emotion": tags.emotion, "actions": tags.actions})
+        final = self.store.set_swipe(msg.id, swipe_index, tags.visible, meta())
         self.live_messages.pop(msg.id, None)
+        if agent_task:
+            failed = any(step["status"] == "error" for step in tool_steps)
+            self.store.update_agent_task(
+                agent_task[0],
+                "failed" if failed else "completed",
+                ", ".join(f"{step['tool']} ({step['status']})" for step in tool_steps)[:200],
+            )
+            await self.agent.publish()
         self.generations.pop(chat_id, None)
-        if error and not tags.visible:
+        if error and not tags.visible and not tool_steps:
             # nothing produced: drop the empty reply / swipe so the chat stays clean
             if target is None:
                 self.store.delete_message(msg.id)

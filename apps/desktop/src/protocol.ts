@@ -55,9 +55,16 @@ export type Settings = z.infer<typeof settingsSchema>;
 export type SettingsPatch = Partial<Omit<Settings, 'api_key' | 'gemini_api_key' | 'openclaw_token' | 'active_character_id'>> & { api_key?: string; gemini_api_key?: string; openclaw_token?: string };
 export const characterSchema = z.object({ id: z.string(), name: z.string(), creator: z.string(), tags: z.array(z.string()), has_avatar: z.boolean(), updated_at: z.number() });
 export type Character = z.infer<typeof characterSchema>;
+/** One tool call the model made while writing a reply (approval-gated in the sidecar). */
+export const toolStepSchema = z.object({
+  id: z.string(), tool: z.string(), arguments: z.string(),
+  status: z.enum(['running', 'done', 'denied', 'error', 'stopped']), preview: z.string(),
+});
+export type ToolStep = z.infer<typeof toolStepSchema>;
 export const messageSchema = z.object({
   id: z.string(), chat_id: z.string(), ordinal: z.number(), role: z.enum(['user', 'assistant', 'system']),
   text: z.string(), swipe_id: z.number(), swipe_count: z.number(), emotion: z.string().nullable(), actions: z.array(z.string()), created_at: z.number(),
+  tool_steps: z.array(toolStepSchema).optional(),
 });
 export type Message = z.infer<typeof messageSchema>;
 export const chatSchema = z.object({
@@ -234,6 +241,9 @@ const promptSchema = z.object({
   lorebook: z.record(z.string(), z.unknown()).optional(),
   model: z.string().optional(),
   request: z.record(z.string(), z.unknown()).optional(),
+  tools: z.array(z.string()).optional(),
+  tool_note: z.string().nullable().optional(),
+  usage: z.object({ prompt_tokens: z.number(), completion_tokens: z.number(), total_tokens: z.number(), measured: z.literal(true) }).optional(),
 });
 export type Prompt = z.infer<typeof promptSchema>;
 const payloads = {
@@ -244,6 +254,7 @@ const payloads = {
   'chat.exported': z.object({ chat_id: z.string(), filename: z.string(), data_base64: z.string() }),
   'chat.message': z.object({ chat_id: z.string(), message: messageSchema, streaming: z.boolean().optional() }),
   'chat.token': z.object({ chat_id: z.string(), message_id: z.string(), delta: z.string() }),
+  'chat.tool': z.object({ chat_id: z.string(), message_id: z.string(), step: toolStepSchema }),
   'chat.done': z.object({ chat_id: z.string(), message: messageSchema, stopped: z.boolean() }),
   'chat.deleted': z.object({ chat_id: z.string(), message_id: z.string() }),
   'chat.error': z.object({ chat_id: z.string(), message: z.string() }),

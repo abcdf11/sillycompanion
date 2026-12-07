@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { sidecar } from '../lib/sidecar';
 import { useApp } from '../lib/store';
-import type { Message, Settings, SettingsPatch } from '../protocol';
+import type { Message, Settings, SettingsPatch, ToolStep } from '../protocol';
 import { AgentApprovalToast, AgentPanel } from './AgentPanel';
 import { AvatarPacksPanel } from './AvatarPacksPanel';
 import { CharacterEditor } from './CharacterEditor';
@@ -109,7 +109,10 @@ function PromptInspectorModal({ onClose }: { onClose: () => void }) {
         {prompt ? <>
           <div className="inspector-summary">
             <span>{prompt.model ?? 'No request yet'}</span>
-            <span>~{prompt.token_estimate.toLocaleString()} prompt tokens</span>
+            <span>~{prompt.token_estimate.toLocaleString()} prompt tokens (estimate)</span>
+            {prompt.usage && <span>Measured: {prompt.usage.prompt_tokens.toLocaleString()} in / {prompt.usage.completion_tokens.toLocaleString()} out</span>}
+            {prompt.tools && prompt.tools.length > 0 && <span>Tools offered: {prompt.tools.length}</span>}
+            {prompt.tool_note && <span className="warning">{prompt.tool_note}</span>}
           </div>
           {budget && budget.context_limit !== undefined && (
             <p className="muted">
@@ -154,6 +157,7 @@ function MessageRow({ message, disabled }: { message: Message; disabled: boolean
   const snapshot = useApp(s => s.snapshot);
   const name = message.role === 'user' ? snapshot?.settings.user_name : snapshot?.characters.find(c => c.id === snapshot.active_character_id)?.name;
   return <article className={`message ${message.role}`}><div className="message-avatar">{message.role === 'user' ? 'You' : '✦'}</div><div className="message-content"><div className="message-meta"><strong>{name ?? message.role}</strong><time>{new Date(message.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{message.emotion && <span className="emotion-label">{message.emotion.toLowerCase()}</span>}</div>
+    {message.tool_steps?.length ? <ToolSteps steps={message.tool_steps}/> : null}
     {editing ? <form className="edit-message" onSubmit={event => { event.preventDefault(); if (sidecar.send('chat.edit', { chat_id: message.chat_id, message_id: message.id, text: draft })) setEditing(false); }}><textarea aria-label="Edit message" value={draft} onChange={event => setDraft(event.target.value)} maxLength={20000}/><button className="primary" disabled={disabled}>Save edit</button><button type="button" onClick={() => setEditing(false)}>Cancel</button></form> : <p className="message-text">{message.text || '…'}</p>}
     <div className="message-actions"><button disabled={disabled} onClick={() => { setDraft(message.text); setEditing(true); }}>Edit</button><button disabled={disabled} onClick={() => sidecar.send('chat.delete', { chat_id: message.chat_id, message_id: message.id })}>Delete</button><button disabled={disabled} onClick={() => sidecar.send('chat.branch', { chat_id: message.chat_id, message_id: message.id, swipe_index: message.swipe_id })}>⑂ Branch</button>{message.role === 'assistant' && <><button disabled={disabled} onClick={() => sidecar.send('chat.regenerate', { chat_id: message.chat_id, message_id: message.id })}>↻ Regenerate</button><div className="swipes"><button aria-label="Previous response draft" disabled={disabled || message.swipe_id <= 0} onClick={() => sidecar.send('chat.swipe', { chat_id: message.chat_id, message_id: message.id, index: message.swipe_id - 1 })}>‹</button><span>{message.swipe_id + 1}/{message.swipe_count}</span><button aria-label="Next response draft" disabled={disabled || message.swipe_id + 1 >= message.swipe_count} onClick={() => sidecar.send('chat.swipe', { chat_id: message.chat_id, message_id: message.id, index: message.swipe_id + 1 })}>›</button></div></>}</div>
   </div></article>;
@@ -179,4 +183,24 @@ function SettingsForm({ settings, ready }: { settings: Settings; ready: boolean 
     <fieldset><legend>Persona & prompts</legend><label>Your persona<textarea rows={3} maxLength={20000} value={value.persona_description} onChange={event => change('persona_description', event.target.value)}/></label><label>Main system prompt<textarea rows={4} maxLength={20000} value={value.main_prompt} onChange={event => change('main_prompt', event.target.value)}/></label><label>Post-history instructions<textarea rows={3} maxLength={20000} value={value.jailbreak_prompt} onChange={event => change('jailbreak_prompt', event.target.value)}/></label><label className="checkbox-label"><input type="checkbox" checked={value.prefer_character_prompt} onChange={event => change('prefer_character_prompt', event.target.checked)}/>Prefer character card system prompt</label><label className="checkbox-label"><input type="checkbox" checked={value.prefer_character_jailbreak} onChange={event => change('prefer_character_jailbreak', event.target.checked)}/>Prefer character post-history instructions</label><label className="checkbox-label"><input type="checkbox" checked={value.tag_instructions} onChange={event => change('tag_instructions', event.target.checked)}/>Request avatar emotion and action tags</label></fieldset>
     <PromptManager value={value} onChange={change}/>
   </form>;
+}
+
+const TOOL_STATUS: Record<ToolStep['status'], { icon: string; label: string }> = {
+  running: { icon: '⋯', label: 'running (waiting for approval or result)' },
+  done: { icon: '✓', label: 'done' },
+  denied: { icon: '⊘', label: 'denied' },
+  error: { icon: '!', label: 'failed' },
+  stopped: { icon: '■', label: 'stopped' },
+};
+
+/** Tool calls the companion made while writing this reply. */
+function ToolSteps({ steps }: { steps: ToolStep[] }) {
+  return <ol className="tool-steps" aria-label="Tools used for this reply">{steps.map(step => {
+    const status = TOOL_STATUS[step.status];
+    return <li key={step.id} className={`tool-step ${step.status}`}>
+      <span className="tool-icon" aria-label={status.label} title={status.label}>{status.icon}</span>
+      <details><summary><code>{step.tool}</code> <span className="tool-status">{status.label}</span></summary>
+        <pre>{step.arguments}</pre>{step.preview && <pre>{step.preview}</pre>}</details>
+    </li>;
+  })}</ol>;
 }
