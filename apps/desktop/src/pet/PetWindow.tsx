@@ -77,13 +77,16 @@ export function PetWindow() {
     void publishHitRegions(rects).catch(error => useApp.getState().setError(String(error)));
   }, []);
   const onMask = useCallback((value: AlphaMask) => { mask.current = value; publish(); }, [publish]);
+  const pendingApprovalCount = (companion?.approvals.length ?? 0) + (state.snapshot?.agent?.approvals.length ?? 0);
+  const agentApproval = state.snapshot?.agent?.approvals[0];
+  const companionApproval = companion?.approvals[0];
   useEffect(() => {
     const observer = new ResizeObserver(publish);
     root.current?.querySelectorAll<HTMLElement>('[data-hit]').forEach(element => observer.observe(element));
     window.addEventListener('resize', publish);
     publish();
     return () => { observer.disconnect(); window.removeEventListener('resize', publish); };
-  }, [publish, showReply, last?.text, connected, state.error, bubbleVisible, companion?.subtitle, !!state.snapshot]);
+  }, [publish, showReply, last?.text, connected, state.error, bubbleVisible, companion?.subtitle, pendingApprovalCount, !!state.snapshot]);
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -122,11 +125,29 @@ export function PetWindow() {
     const timer = setTimeout(() => setPatted(false), 1100);
     return () => clearTimeout(timer);
   }, [patted]);
-  const pendingApprovalCount = (companion?.approvals.length ?? 0) + (state.snapshot?.agent?.approvals.length ?? 0);
+  const activeApproval = agentApproval ?? companionApproval;
+  const approvalGoal = activeApproval && typeof (activeApproval.arguments as Record<string, unknown>)?.goal === 'string'
+    ? String((activeApproval.arguments as Record<string, unknown>).goal).slice(0, 120)
+    : '';
   return <div className="pet-root" ref={root}>
     {(bubbleVisible || state.error || pendingApprovalCount > 0) && <div className="pet-bubble" data-hit>
       <div className="pet-label"><span className={`status-dot ${connected ? 'online' : ''}`}/>{character?.name ?? 'SillyCompanion'}{perched ? ' · perched' : ''} <button onClick={() => void toggleStudio()}>Studio ↗</button></div>
-      <p aria-live="polite">{pendingApprovalCount > 0 ? 'An action needs your approval in SillyCompanion.' : state.error ?? (companion?.subtitle || (busy && !last?.text ? 'Thinking…' : last?.text.slice(-650))) ?? 'Your little corner of company.'}</p>
+      <p aria-live="polite">{activeApproval ? `Approve ${activeApproval.tool}${approvalGoal ? `: ${approvalGoal}` : '?'}` : state.error ?? (companion?.subtitle || (busy && !last?.text ? 'Thinking…' : last?.text.slice(-650))) ?? 'Your little corner of company.'}</p>
+      {activeApproval && (
+        <div className="toolbar" style={{ marginTop: 6 }}>
+          <button
+            className="primary"
+            onClick={() => sidecar.send(agentApproval ? 'agent.approval_decide' : 'approval.decide', { call_id: agentApproval ? agentApproval.call_id : companionApproval!.id, allow: true })}
+          >
+            Allow once
+          </button>
+          <button
+            onClick={() => sidecar.send(agentApproval ? 'agent.approval_decide' : 'approval.decide', { call_id: agentApproval ? agentApproval.call_id : companionApproval!.id, allow: false })}
+          >
+            Deny
+          </button>
+        </div>
+      )}
       {state.error && <button onClick={() => state.setError(null)}>Dismiss</button>}
     </div>}
     <div className="pet-avatar" data-hit="avatar"

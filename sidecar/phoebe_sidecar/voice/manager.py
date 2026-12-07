@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .adapters import TtsResult, synthesize_tts
+from .devices import resolve_audio_device
 from .visemes import sample_viseme
 
 logger = logging.getLogger("phoebe.sidecar.voice")
@@ -87,12 +88,13 @@ class VoiceManager:
     async def _run_speak(self, text: str, settings: dict[str, Any]) -> None:
         result: TtsResult | None = None
         loop = asyncio.get_running_loop()
+        output_device = str(settings.get("audio_output_device") or "")
         try:
             result = await synthesize_tts(text, settings, self._out_dir)
             if self._stop_event.is_set():
                 return
             self._current = result
-            await asyncio.to_thread(self._play_file, result.audio_path, loop)
+            await asyncio.to_thread(self._play_file, result.audio_path, loop, output_device)
         except asyncio.CancelledError:
             self._stop_pygame()
             raise
@@ -108,7 +110,56 @@ class VoiceManager:
                 except OSError:
                     pass
 
-    def _play_file(self, path: Path, loop: asyncio.AbstractEventLoop | None = None) -> None:
+    def _play_via_sounddevice(self, path: Path, output_device: str, loop: asyncio.AbstractEventLoop | None) -> bool:
+        try:
+            import av
+            import numpy as np
+            import sounddevice as sd
+        except Exception:
+            return False
+
+        dev_idx = resolve_audio_device(sd, output_device, "output")
+        if dev_idx is None:
+            return False
+        chunks: list[np.ndarray] = []
+        sr = 24000
+        try:
+            with av.open(str(path)) as container:
+                stream = next((s for s in container.streams if s.type == "audio"), None)
+                if stream is None:
+                    return False
+                sr = int(stream.rate or 24000)
+                resampler = av.AudioResampler(format="fltp", layout="mono", rate=sr)
+                for frame in container.decode(stream):
+                    for res in resampler.resample(frame):
+                        arr = res.to_ndarray().reshape(-1).astype(np.float32)
+                        if arr.size:
+                            chunks.append(arr)
+                for res in resampler.resample(None):
+                    arr = res.to_ndarray().reshape(-1).astype(np.float32)
+                    if arr.size:
+                        chunks.append(arr)
+            if not chunks:
+                return False
+            mono = np.concatenate(chunks)
+            self._play_started = time.monotonic()
+            self._speaking = True
+            if self._on_speaking is not None and loop is not None and loop.is_running():
+                asyncio.run_coroutine_threadsafe(self._on_speaking(True), loop)
+            block = 2048
+            with sd.OutputStream(device=dev_idx, samplerate=sr, channels=1, dtype="float32") as out:
+                for pos in range(0, mono.size, block):
+                    if self._stop_event.is_set():
+                        break
+                    out.write(mono[pos : pos + block].reshape(-1, 1))
+            return True
+        except Exception as exc:
+            logger.debug("Direct output device playback fallback (%r): %s", output_device, exc)
+            return False
+
+    def _play_file(self, path: Path, loop: asyncio.AbstractEventLoop | None = None, output_device: str = "") -> None:
+        if output_device.strip() and self._play_via_sounddevice(path, output_device, loop):
+            return
         import pygame
 
         if not pygame.mixer.get_init():

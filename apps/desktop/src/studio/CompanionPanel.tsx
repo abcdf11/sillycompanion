@@ -18,6 +18,7 @@ const LIVE_VOICES: ReadonlyArray<string> = [
 
 export function CompanionPanel({ ready }: { ready: boolean }) {
   const snapshot = useApp(s => s.snapshot)!;
+  const audioDevices = useApp(s => s.audioDevices);
   const [geminiKey, setGeminiKey] = useState('');
   const [elevenKey, setElevenKey] = useState('');
   const [model, setModel] = useState(snapshot.settings.live_model);
@@ -33,6 +34,7 @@ export function CompanionPanel({ ready }: { ready: boolean }) {
   const [gptPromptText, setGptPromptText] = useState(snapshot.settings.gpt_sovits_prompt_text);
   const [gptLang, setGptLang] = useState(snapshot.settings.gpt_sovits_lang);
   const { settings, companion } = snapshot;
+  useEffect(() => { if (ready) sidecar.send('audio.list_devices', {}); }, [ready]);
   useEffect(() => { setModel(snapshot.settings.live_model); }, [snapshot.settings.live_model]);
   useEffect(() => { setVoice(snapshot.settings.live_voice); }, [snapshot.settings.live_voice]);
   useEffect(() => {
@@ -68,7 +70,38 @@ export function CompanionPanel({ ready }: { ready: boolean }) {
       ['legacy_persona_enabled', 'Use original persona & memory', 'Load locally migrated brain files into the selected model prompt.'],
       ['pc_control_enabled', 'Allow computer-action proposals', 'Windows mouse and keyboard tools. Every action still needs your approval.'],
     ] as const).map(([key, title, description]) => <label className="toggle-row" key={key}><div><strong>{title}</strong><small>{description}</small></div><input disabled={!ready} type="checkbox" checked={settings[key]} onChange={() => toggle(key)}/></label>)}</div></fieldset>
-    <fieldset><legend>Talk to SillyCompanion</legend><p className="muted">Click the Mic button (in Conversation or on the pet) to start recording, then click Stop to transcribe and send. Whisper runs on your PC; download its tiny.en model once before the first use.</p><div className="feature-buttons"><button disabled={!ready} onClick={() => control('install_whisper')}>Download Whisper tiny.en</button><button disabled={!ready} onClick={() => control('stop_speaking')}>Stop speaking</button></div></fieldset>
+    <fieldset><legend>Talk to SillyCompanion &amp; Audio Devices</legend><p className="muted">Choose which microphone and speaker/headphone output SillyCompanion uses for Live calls, Whisper push-to-talk, TTS playback, and PC audio capture.</p>
+      <div className="form-grid" style={{ marginBottom: 10 }}>
+        <label>Microphone (Input)
+          <select disabled={!ready} value={settings.audio_input_device} onChange={e => sidecar.send('settings.update', { patch: { audio_input_device: e.target.value } })}>
+            <option value="">System default microphone</option>
+            {settings.audio_input_device && !(audioDevices?.inputs ?? []).some(d => d.name === settings.audio_input_device) && (
+              <option value={settings.audio_input_device}>{settings.audio_input_device} (saved)</option>
+            )}
+            {(audioDevices?.inputs ?? []).map(dev => (
+              <option key={dev.id} value={dev.name}>
+                {dev.name}{dev.is_default ? ' (Default)' : ''}{dev.hostapi ? ` · ${dev.hostapi}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>Speaker / Headphones (Output)
+          <select disabled={!ready} value={settings.audio_output_device} onChange={e => sidecar.send('settings.update', { patch: { audio_output_device: e.target.value } })}>
+            <option value="">System default output</option>
+            {settings.audio_output_device && !(audioDevices?.outputs ?? []).some(d => d.name === settings.audio_output_device) && (
+              <option value={settings.audio_output_device}>{settings.audio_output_device} (saved)</option>
+            )}
+            {(audioDevices?.outputs ?? []).map(dev => (
+              <option key={dev.id} value={dev.name}>
+                {dev.name}{dev.is_default ? ' (Default)' : ''}{dev.hostapi ? ` · ${dev.hostapi}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {audioDevices?.error && <p className="muted">Audio probe note: {audioDevices.error}</p>}
+      <div className="feature-buttons"><button type="button" disabled={!ready} onClick={() => sidecar.send('audio.list_devices', {})}>Refresh audio devices</button><button disabled={!ready} onClick={() => control('install_whisper')}>Download Whisper tiny.en</button><button disabled={!ready} onClick={() => control('stop_speaking')}>Stop speaking</button></div>
+    </fieldset>
     <fieldset><legend>Voice engine &amp; timed visemes (TTS)</legend><p className="muted">Select Edge TTS (free built-in), Kokoro, ElevenLabs (with native alignment visemes), or GPT-SoVITS.</p><form onSubmit={event => {
       event.preventDefault();
       const patch: SettingsPatch = {

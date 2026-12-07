@@ -98,15 +98,17 @@ def guess_emotion(text: str) -> str:
 class _Player:
     """Low-latency 24 kHz PCM16 player with an interruptible buffer and a level meter."""
 
-    def __init__(self) -> None:
+    def __init__(self, output_device: str = "") -> None:
         self._buf = bytearray()
         self._lock = threading.Lock()
         self._level = 0.0
         self._stream: Any = None
+        self._output_device = (output_device or "").strip()
         self.last_audio_at = 0.0
 
     def start(self) -> None:
         import sounddevice as sd
+        from ..voice.devices import resolve_audio_device
 
         def _cb(outdata: np.ndarray, frames: int, _t: Any, status: Any) -> None:
             need = frames * 2
@@ -120,10 +122,20 @@ class _Player:
             rms = float(np.sqrt(np.mean((samples.astype(np.float32) / 32768.0) ** 2))) if frames else 0.0
             self._level = 0.6 * self._level + 0.4 * rms
 
-        self._stream = sd.OutputStream(
-            samplerate=OUT_RATE, channels=1, dtype="int16", blocksize=480, latency="low", callback=_cb
-        )
-        self._stream.start()
+        device = resolve_audio_device(sd, self._output_device, "output")
+        try:
+            self._stream = sd.OutputStream(
+                device=device, samplerate=OUT_RATE, channels=1, dtype="int16", blocksize=480, latency="low", callback=_cb
+            )
+            self._stream.start()
+        except Exception:
+            if device is None:
+                raise
+            logger.warning("Output device %r failed; falling back to default speaker.", self._output_device)
+            self._stream = sd.OutputStream(
+                samplerate=OUT_RATE, channels=1, dtype="int16", blocksize=480, latency="low", callback=_cb
+            )
+            self._stream.start()
 
     def feed(self, pcm: bytes) -> None:
         with self._lock:
@@ -177,9 +189,13 @@ class LiveBrain(QObject):
         voice: str = "Leda",
         controller: Any = None,
         parent: QObject | None = None,
+        input_device: str = "",
+        output_device: str = "",
     ) -> None:
         super().__init__(parent)
         self._controller = controller
+        self._input_device = (input_device or "").strip()
+        self._output_device = (output_device or "").strip()
         self._frame_lock = threading.Lock()
         self._latest_frame: bytes | None = None
         self._frame_event = threading.Event()
@@ -201,7 +217,7 @@ class LiveBrain(QObject):
         self._mic_queue: queue.Queue[bytes] = queue.Queue(maxsize=400)
         self._outbox: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._mic_stream: Any = None
-        self._player = _Player()
+        self._player = _Player(self._output_device)
         self._resume_handle: str | None = None
         self._reply_text = ""
         self._user_text = ""
@@ -315,7 +331,7 @@ class LiveBrain(QObject):
                 put(chunk)
 
         sink = _Sink()
-        info = VoiceEngine._open_mic_stream(sink, sd)  # resamples any device rate to 16 kHz
+        info = VoiceEngine._open_mic_stream(sink, sd, device_spec=self._input_device)  # resamples any device rate to 16 kHz
         if info is None:
             self.mic_status_changed.emit(False, "No microphone detected; type to Phoebe instead.")
             return False

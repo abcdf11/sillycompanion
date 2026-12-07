@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AgentEvent, Chat, DataBankHit, LorebookDetail, MemoryEpisode, Message, Prompt, ServerEvent, SidecarInfo, Snapshot } from '../protocol';
+import type { AgentEvent, AudioDevice, Chat, DataBankHit, LorebookDetail, MemoryEpisode, Message, Prompt, ServerEvent, SidecarInfo, Snapshot } from '../protocol';
 
 type Connection = 'connecting' | 'connected' | 'disconnected';
 interface AppState {
@@ -18,6 +18,7 @@ interface AppState {
   lastScriptResult: { output: string; pipe: string; steps: Array<{ command: string; result: string }> } | null;
   lastImage: { filename: string; prompt: string; provider: string; bytes: number } | null;
   translations: Record<string, { text: string; target_lang: string; provider: string }>;
+  audioDevices: { inputs: AudioDevice[]; outputs: AudioDevice[]; error?: string | null } | null;
   setConnection: (connection: Connection, info?: SidecarInfo) => void;
   setError: (error: string | null) => void;
   clearPrompt: () => void;
@@ -32,7 +33,7 @@ function replaceMessage(chat: Chat, message: Message): Chat {
 export const useApp = create<AppState>((set) => ({
   connection: 'connecting', info: null, snapshot: null, error: null, prompt: null, emotion: 'NEUTRAL', action: { name: 'IDLE', sequence: 0 }, generating: [],
   editingCard: null, activeLorebook: null, taskEvents: null, lastMcpResult: null, lastVisionShot: null, memoryList: null, memorySearch: null,
-  workbenchModels: [], databankHits: [], lastScriptResult: null, lastImage: null, translations: {},
+  workbenchModels: [], databankHits: [], lastScriptResult: null, lastImage: null, translations: {}, audioDevices: null,
   setConnection: (connection, info) => set(s => ({ connection, info: info ?? s.info })),
   setError: error => set({ error }), clearPrompt: () => set({ prompt: null }),
   clearEditingCard: () => set({ editingCard: null }),
@@ -55,6 +56,7 @@ export const useApp = create<AppState>((set) => ({
     if (event.type === 'databank.results') return { databankHits: event.payload.hits };
     if (event.type === 'script.result') return { lastScriptResult: event.payload };
     if (event.type === 'image.generated') return { lastImage: event.payload };
+    if (event.type === 'audio.devices') return { audioDevices: event.payload };
     if (event.type === 'translate.result') {
       const mid = event.payload.message_id || '__manual__';
       return { translations: { ...state.translations, [mid]: { text: event.payload.text, target_lang: event.payload.target_lang, provider: event.payload.provider } } };

@@ -380,6 +380,8 @@ class SettingsPatch(BaseModel):
     gpt_sovits_ref_audio: str | None = Field(default=None, max_length=2000)
     gpt_sovits_prompt_text: str | None = Field(default=None, max_length=2000)
     gpt_sovits_lang: str | None = Field(default=None, max_length=40)
+    audio_input_device: str | None = Field(default=None, max_length=250)
+    audio_output_device: str | None = Field(default=None, max_length=250)
     pc_control_enabled: bool | None = None
     legacy_persona_enabled: bool | None = None
     gemini_api_key: str | None = Field(default=None, max_length=4000)

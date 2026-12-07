@@ -115,6 +115,7 @@ from .agent.tools import TOOL_USE_GUIDANCE, build_tool_specs, parse_arguments, r
 from .store import Message, Store
 from .companion import CompanionRuntime
 from .tags import TagStream
+from .voice import list_audio_devices
 
 logger = logging.getLogger("phoebe.sidecar")
 
@@ -196,6 +197,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "gpt_sovits_ref_audio": "",
     "gpt_sovits_prompt_text": "",
     "gpt_sovits_lang": "en",
+    "audio_input_device": "",
+    "audio_output_device": "",
     "pc_control_enabled": False,
     "legacy_persona_enabled": True,
     "gemini_api_key": "",
@@ -1297,6 +1300,11 @@ def create_app(store: Store, token: str) -> FastAPI:
     @on("companion.control", CompanionControl)
     async def _companion(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
         hub.companion.queue(hub.companion.control(p["action"], p.get("text", "")))
+
+    @on("audio.list_devices")
+    async def _audio_list_devices(ws: WebSocket, p: dict[str, Any], rid: str) -> None:
+        res = await asyncio.to_thread(list_audio_devices)
+        await hub.send(ws, make("audio.devices", res, rid))
 
     @on("approval.decide", ApprovalDecision)
     async def _approval(ws: WebSocket, p: dict[str, Any], rid: str) -> None:

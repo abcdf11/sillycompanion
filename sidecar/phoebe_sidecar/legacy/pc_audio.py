@@ -58,6 +58,7 @@ class PcAudioListener:
         screen_context: Callable[[], str] = lambda: "",
         min_interval: float = 8.0,
         max_clip: float = 20.0,
+        output_device: str = "",
     ) -> None:
         self._api_key = api_key
         self._on_note = on_note
@@ -65,6 +66,7 @@ class PcAudioListener:
         self._screen_context = screen_context
         self._min_interval = min_interval
         self._max_clip = max_clip
+        self._output_device = (output_device or "").strip()
         self._paused = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -103,7 +105,15 @@ class PcAudioListener:
         warnings.filterwarnings("ignore", message="data discontinuity")
         while not self._stop.is_set():
             try:
-                speaker = sc.default_speaker()
+                speaker = None
+                if self._output_device:
+                    low = self._output_device.lower()
+                    speaker = next(
+                        (s for s in sc.all_speakers() if low in str(getattr(s, "name", "")).lower()),
+                        None,
+                    )
+                if speaker is None:
+                    speaker = sc.default_speaker()
                 loop_mic = sc.get_microphone(speaker.name, include_loopback=True)
                 logger.info("Listening to PC audio on: %s", speaker.name)
                 with loop_mic.recorder(samplerate=RATE, channels=1, blocksize=1024) as rec:
@@ -123,7 +133,7 @@ class PcAudioListener:
             data = rec.record(numframes=frames)
             mono = np.asarray(data, dtype=np.float32).reshape(-1)
             now = time.monotonic()
-            if now - last_device_check > 5.0:  # follow default-output changes (headset <-> speakers)
+            if not self._output_device and now - last_device_check > 5.0:  # follow default-output changes (headset <-> speakers)
                 last_device_check = now
                 try:
                     if sc.default_speaker().name != speaker_name:
