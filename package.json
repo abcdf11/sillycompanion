@@ -1,0 +1,14 @@
+{
+  "name": "sillycompanion",
+  "version": "0.3.0",
+  "private": true,
+  "workspaces": ["apps/desktop", "tools/sillytavern-compat"],
+  "scripts": {
+    "dev": "node tools/desktop.mjs dev",
+    "dev:web": "npm run dev --workspace @sillycompanion/desktop",
+    "build:web": "npm run build --workspace @sillycompanion/desktop",
+    "check": "npm run check --workspace @sillycompanion/desktop",
+    "check:reference": "node --experimental-vm-modules tools/sillytavern-compat/verify.mjs",
+    "build": "node tools/desktop.mjs build --config src-tauri/tauri.bundle.conf.json"
+  }
+}

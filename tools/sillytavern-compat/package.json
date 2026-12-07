@@ -1,0 +1,7 @@
+{
+  "name": "@phoebe/sillytavern-compat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {"crc": "^4.3.2", "png-chunk-text": "^1.0.0", "png-chunks-extract": "^1.0.0"}
+}

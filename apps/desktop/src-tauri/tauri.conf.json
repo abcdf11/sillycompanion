@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SillyCompanion",
+  "version": "0.3.0",
+  "identifier": "app.sillycompanion.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {"label":"pet","title":"SillyCompanion Pet","url":"index.html?window=pet","width":400,"height":620,"transparent":true,"decorations":false,"alwaysOnTop":true,"skipTaskbar":true,"shadow":false,"resizable":false,"visible":false,"focus":false},
+      {"label":"studio","title":"SillyCompanion","url":"index.html?window=studio","width":1180,"height":820,"minWidth":740,"minHeight":540,"visible":true,"center":true,"backgroundColor":"#10121b"}
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:*; font-src 'self' data:"
+    }
+  },
+  "bundle": {"active":true,"targets":"all","icon":["icons/icon.png","icons/icon.ico","icons/icon.icns"]}
+}

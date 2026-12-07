@@ -1,0 +1,183 @@
+import asyncio
+import json
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from fastapi.testclient import TestClient
+
+from phoebe_sidecar.app import Hub, create_app, seed_default_character
+from phoebe_sidecar.llm import LlmSettings, request_preview
+from phoebe_sidecar.store import Store
+
+
+def _start_mock_openclaw():
+    calls: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/v1/models":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"object": "list", "data": [{"id": "openclaw/default"}]}).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            if self.path == "/v1/chat/completions":
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                calls.append({"auth": self.headers.get("Authorization"), "body": body})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps(
+                        {"choices": [{"message": {"role": "assistant", "content": "Checked Desktop: 2 notes."}}]}
+                    ).encode()
+                )
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    return server, url, calls
+
+
+def test_openclaw_timeout_and_token_redaction(tmp_path):
+    store = Store(tmp_path / "phoebe.db")
+    seed_default_character(store)
+    store.update_settings({"openclaw_token": "secret-oc-token"})
+    hub = Hub(store)
+    pub = hub.public_settings()
+    assert pub["openclaw_token"] is True
+    assert hub.agent.openclaw.view()["has_token"] is True
+    assert hub.agent.openclaw.view()["url"] == "http://127.0.0.1:18800"
+
+    oc_preview = request_preview(LlmSettings(model="openai/openclaw/default"), [{"role": "user", "content": "hi"}])
+    normal_preview = request_preview(LlmSettings(model="ollama/llama3.1"), [{"role": "user", "content": "hi"}])
+    assert oc_preview["timeout"] == 300
+    assert normal_preview["timeout"] == 90
+
+
+def test_openclaw_disabled_refuses_and_approval_gates_execution(tmp_path, monkeypatch):
+    server, url, calls = _start_mock_openclaw()
+    try:
+        store = Store(tmp_path / "phoebe.db")
+        seed_default_character(store)
+        hub = Hub(store)
+
+        async def noop_broadcast(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(hub, "broadcast", noop_broadcast)
+
+        async def run():
+            res_disabled = await hub.agent.openclaw.execute_task("List files")
+            assert res_disabled["ok"] is False
+            assert "enable openclaw" in res_disabled["error"].lower()
+            assert calls == []
+
+            store.update_settings(
+                {
+                    "openclaw_enabled": True,
+                    "openclaw_url": url,
+                    "openclaw_token": "tok-123",
+                    "openclaw_require_approval": True,
+                }
+            )
+            health = await hub.agent.openclaw.check_health()
+            assert health["reachable"] is True
+            assert health["error"] is None
+
+            # 1) Denied -> gateway never called
+            async def deny_when_requested():
+                while not hub.agent.broker.pending_views():
+                    await asyncio.sleep(0.01)
+                call_id = hub.agent.broker.pending_views()[0]["call_id"]
+                await hub.agent.broker.decide(call_id, False)
+
+            denier = asyncio.create_task(deny_when_requested())
+            res_denied = await hub.agent.openclaw.execute_task("Delete Desktop")
+            await denier
+            assert res_denied["ok"] is False
+            assert "denied" in res_denied["error"].lower()
+            assert calls == []
+
+            # 2) Approved -> gateway called once + durable events saved
+            async def approve_when_requested():
+                while not hub.agent.broker.pending_views():
+                    await asyncio.sleep(0.01)
+                call_id = hub.agent.broker.pending_views()[0]["call_id"]
+                await hub.agent.broker.decide(call_id, True)
+
+            approver = asyncio.create_task(approve_when_requested())
+            cid = hub.active_character_id()
+            assert cid is not None
+            chat_id = hub.ensure_chat(cid)
+            res_ok = await hub.agent.openclaw.execute_task("Check Desktop notes", chat_id=chat_id)
+            await approver
+            assert res_ok["ok"] is True
+            assert res_ok["untrusted_tool_output"] is True
+            assert res_ok["output"] == "Checked Desktop: 2 notes."
+            assert len(calls) == 1
+            assert calls[0]["auth"] == "Bearer tok-123"
+            assert any(
+                m.role == "assistant" and "[OpenClaw] Checked Desktop: 2 notes." in m.text
+                for m in store.messages(chat_id)
+            )
+            events = store.list_agent_events(res_ok["task_id"])
+            kinds = [e["kind"] for e in events]
+            assert "proposal" in kinds and "approval_decided" in kinds and "tool_executed" in kinds and "tool_result" in kinds
+
+        asyncio.run(run())
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_ws_agent_slash_command_delegates_to_openclaw(tmp_path):
+    server, url, calls = _start_mock_openclaw()
+    try:
+        store = Store(tmp_path / "phoebe.db")
+        store.update_settings(
+            {
+                "openclaw_enabled": True,
+                "openclaw_url": url,
+                "openclaw_token": "ws-tok",
+                "openclaw_require_approval": False,
+            }
+        )
+        app = create_app(store, "test-token")
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws?token=test-token") as ws:
+                ws.send_json({"v": 1, "type": "hello", "id": uuid.uuid4().hex, "payload": {"client": "studio", "version": "0.1.0"}})
+                assert ws.receive_json()["type"] == "hello.ok"
+                snap = ws.receive_json()
+                assert snap["type"] == "state.snapshot"
+                assert "gemini-2.5-flash" in snap["payload"]["settings"]["live_model"]
+                assert snap["payload"]["agent"]["openclaw"]["enabled"] is True
+
+                chat_id = snap["payload"]["active_chat"]["id"]
+                ws.send_json({"v": 1, "type": "chat.send", "id": uuid.uuid4().hex, "payload": {"chat_id": chat_id, "text": "/agent inspect desktop"}})
+
+                seen_openclaw = False
+                for _ in range(12):
+                    ev = ws.receive_json()
+                    if ev["type"] == "chat.message" and "[OpenClaw] Checked Desktop: 2 notes." in ev["payload"]["message"]["text"]:
+                        seen_openclaw = True
+                        break
+                assert seen_openclaw
+                assert len(calls) == 1
+                assert calls[0]["auth"] == "Bearer ws-tok"
+    finally:
+        server.shutdown()
+        server.server_close()

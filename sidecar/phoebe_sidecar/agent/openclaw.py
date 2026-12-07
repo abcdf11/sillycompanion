@@ -1,0 +1,302 @@
+"""Modular OpenClaw gateway client for approval-gated computer agent tasks."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
+
+from .mcp_client import MAX_TOOL_OUTPUT_CHARS
+from .permissions import PermissionBroker
+
+if TYPE_CHECKING:
+    from ..app import Hub
+
+logger = logging.getLogger("phoebe.sidecar.openclaw")
+
+DEFAULT_OPENCLAW_URL = "http://127.0.0.1:18800"
+DEFAULT_OPENCLAW_MODEL = "openclaw/default"
+
+OPENCLAW_LIVE_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "do_task",
+        "description": (
+            "Hand a multi-step computer task to OpenClaw (browser, shell, files, coding, research). "
+            "Requires one-time UI approval if configured. Returns at once; the result arrives later "
+            "as a [Task result] note. Only one OpenClaw task runs at a time."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "goal": {"type": "STRING", "description": "Clear, complete computer-use goal to execute."},
+            },
+            "required": ["goal"],
+        },
+    },
+    {
+        "name": "task_status",
+        "description": "Check whether OpenClaw is currently working on a computer task and elapsed time.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+]
+
+
+class OpenClawAgent:
+    """Bridges SillyCompanion to a local OpenClaw gateway with PermissionBroker approval."""
+
+    def __init__(self, hub: Hub, broker: PermissionBroker) -> None:
+        self.hub = hub
+        self.broker = broker
+        self._session = f"sillycompanion-{uuid.uuid4().hex[:8]}"
+        self._running_task: tuple[str, float] | None = None
+        self._reachable = False
+        self._last_error: str | None = None
+        self._last_result: dict[str, Any] | None = None
+        self._lock = asyncio.Lock()
+
+    def _resolve_token(self) -> str:
+        s = self.hub.settings()
+        tok = str(s.get("openclaw_token") or "").strip()
+        if tok:
+            return tok
+        env_tok = os.environ.get("OPENCLAW_TOKEN", "").strip()
+        if env_tok:
+            return env_tok
+        legacy_root = os.environ.get("PHOEBE_LEGACY_ROOT", "").strip()
+        if legacy_root:
+            token_file = Path(legacy_root) / ".openclaw_token"
+            try:
+                if token_file.is_file():
+                    return token_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                pass
+        return ""
+
+    def _config(self) -> tuple[bool, str, str, str, bool]:
+        s = self.hub.settings()
+        enabled = bool(s.get("openclaw_enabled", False))
+        url = (str(s.get("openclaw_url") or DEFAULT_OPENCLAW_URL).strip() or DEFAULT_OPENCLAW_URL).rstrip("/")
+        model = str(s.get("openclaw_model") or DEFAULT_OPENCLAW_MODEL).strip() or DEFAULT_OPENCLAW_MODEL
+        token = self._resolve_token()
+        require_approval = bool(s.get("openclaw_require_approval", True))
+        return enabled, url, model, token, require_approval
+
+    @staticmethod
+    def _headers(token: str) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    @staticmethod
+    def _opener() -> urllib.request.OpenerDirector:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    @staticmethod
+    def _redact(text: str, token: str) -> str:
+        if token and text:
+            return text.replace(token, "[redacted]")
+        return text
+
+    def view(self) -> dict[str, Any]:
+        enabled, url, model, token, require_approval = self._config()
+        running = self._running_task
+        return {
+            "enabled": enabled,
+            "url": url,
+            "model": model,
+            "has_token": bool(token),
+            "require_approval": require_approval,
+            "reachable": self._reachable,
+            "running": running is not None,
+            "current_goal": running[0] if running else "",
+            "elapsed_sec": round(time.monotonic() - running[1], 1) if running else 0.0,
+            "error": self._last_error,
+            "last_result": self._last_result,
+        }
+
+    async def check_health(self) -> dict[str, Any]:
+        _, url, _, token, _ = self._config()
+
+        def _probe() -> tuple[bool, str | None]:
+            try:
+                req = urllib.request.Request(f"{url}/v1/models", headers=self._headers(token))
+                with self._opener().open(req, timeout=3) as resp:
+                    if resp.status == 200:
+                        return True, None
+                    return False, f"Gateway returned HTTP {resp.status}"
+            except Exception as exc:
+                return False, self._redact(str(exc), token)[:300]
+
+        ok, err = await asyncio.to_thread(_probe)
+        self._reachable = ok
+        self._last_error = err
+        return self.view()
+
+    async def execute_task(
+        self,
+        goal: str,
+        *,
+        context: str = "",
+        chat_id: str | None = None,
+        on_done: Callable[[str, str, bool], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        enabled, url, model, token, require_approval = self._config()
+        clean_goal = (goal or "").strip()[:4000]
+        if not enabled:
+            return {"ok": False, "error": "Enable OpenClaw computer agent in Agent & MCP settings first."}
+        if not clean_goal:
+            return {"ok": False, "error": "OpenClaw goal must not be empty."}
+        if self._running_task is not None or self._lock.locked():
+            cur = self._running_task[0] if self._running_task else "another task"
+            return {"ok": False, "error": f"OpenClaw is already working on: {cur}"}
+
+        async with self._lock:
+            task_id = self.hub.store.create_agent_task("openclaw", f"OpenClaw: {clean_goal[:72]}")
+            args = {"goal": clean_goal, "url": url, "model": model}
+            if require_approval:
+                await self.hub.agent.publish()
+                allowed, req = await self.broker.request_and_wait(
+                    task_id,
+                    "openclaw.do_task",
+                    args,
+                    scope="openclaw_agent",
+                    risk="privileged",
+                    reason="OpenClaw can use your browser, shell, and files to complete this task.",
+                )
+                if not allowed or not self.broker.verify_grant(req.call_id, task_id, "openclaw.do_task", args):
+                    self.hub.store.update_agent_task(task_id, "denied", "Denied or expired")
+                    await self.hub.agent.publish()
+                    if on_done is not None:
+                        await on_done(clean_goal, "OpenClaw task denied or timed out.", False)
+                    return {"ok": False, "task_id": task_id, "error": "OpenClaw task denied or timed out."}
+
+            self._running_task = (clean_goal, time.monotonic())
+            self._last_error = None
+            self.hub.store.add_agent_event(
+                task_id,
+                "tool_executed",
+                tool="openclaw.do_task",
+                payload={"goal": clean_goal, "url": url, "model": model},
+            )
+            self.hub.store.update_agent_task(task_id, "running", f"Running: {clean_goal[:120]}")
+            await self.hub.agent.publish()
+
+            prompt_text = clean_goal
+            if context.strip():
+                prompt_text += f"\n\nContext from SillyCompanion:\n{context.strip()}"
+            prompt_text += (
+                "\n\nWork autonomously until the goal is done. Finish with a concise plain-text "
+                "summary of what you did and the outcome (no markdown)."
+            )
+
+            body = json.dumps(
+                {
+                    "model": model,
+                    "user": self._session,
+                    "messages": [{"role": "user", "content": prompt_text}],
+                }
+            ).encode("utf-8")
+
+            def _call_gateway() -> tuple[bool, str]:
+                try:
+                    req = urllib.request.Request(
+                        f"{url}/v1/chat/completions",
+                        data=body,
+                        headers=self._headers(token),
+                        method="POST",
+                    )
+                    with self._opener().open(req, timeout=300) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                    text = str(content).strip()
+                    if not text:
+                        return False, "OpenClaw finished without returning text."
+                    return True, text
+                except urllib.error.HTTPError as exc:
+                    try:
+                        detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
+                    except Exception:
+                        detail = str(exc)
+                    return False, self._redact(f"OpenClaw HTTP error: {detail or exc}", token)
+                except Exception as exc:
+                    return False, self._redact(f"OpenClaw request failed: {exc}", token)
+
+            try:
+                ok, raw_answer = await asyncio.to_thread(_call_gateway)
+            finally:
+                self._running_task = None
+
+            answer = raw_answer[:MAX_TOOL_OUTPUT_CHARS]
+            self._reachable = ok or ("HTTP error" in raw_answer)
+            self._last_error = None if ok else answer[:300]
+            self._last_result = {
+                "task_id": task_id,
+                "goal": clean_goal,
+                "ok": ok,
+                "output": answer,
+                "finished_at": time.time(),
+            }
+            self.hub.store.add_agent_event(
+                task_id,
+                "tool_result",
+                tool="openclaw.do_task",
+                payload={"ok": ok, "output": answer, "untrusted_tool_output": True},
+            )
+            self.hub.store.update_agent_task(task_id, "completed" if ok else "failed", answer[:200])
+            await self.hub.agent.publish()
+
+            if chat_id and self.hub.store.chat_character(chat_id) is not None:
+                prefix = "[OpenClaw]" if ok else "[OpenClaw failed]"
+                msg = self.hub.store.add_message(chat_id, "assistant", f"{prefix} {answer}")
+                await self.hub.broadcast("chat.message", {"chat_id": chat_id, "message": msg.view()})
+                if ok:
+                    await self.hub.companion.on_reply(answer)
+
+            if on_done is not None:
+                await on_done(clean_goal, answer, ok)
+
+            return {
+                "ok": ok,
+                "task_id": task_id,
+                "goal": clean_goal,
+                "output": answer,
+                "untrusted_tool_output": True,
+            }
+
+    def live_tool_handler(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        if name == "task_status":
+            cur = self._running_task
+            if cur is None:
+                return {"ok": True, "status": "idle - no OpenClaw task running"}
+            return {"ok": True, "status": f"working on: {cur[0]}", "seconds": int(time.monotonic() - cur[1])}
+        if name != "do_task":
+            return None
+        enabled, _, _, _, require_approval = self._config()
+        if not enabled:
+            return {"ok": False, "error": "OpenClaw computer agent is disabled in Agent & MCP settings."}
+        goal = str(arguments.get("goal") or "").strip()[:4000]
+        if not goal:
+            return {"ok": False, "error": "Empty goal."}
+        if self._running_task is not None or self._lock.locked():
+            cur = self._running_task[0] if self._running_task else "another task"
+            return {"ok": False, "error": f"Already working on: {cur}. Wait for it to finish."}
+        loop = self.hub.companion.loop
+        if loop is None:
+            return {"ok": False, "error": "Sidecar event loop unavailable."}
+        chat_id = self.hub.companion.live_chat
+        loop.call_soon_threadsafe(
+            lambda: self.hub.agent.launch_openclaw_task(goal, chat_id=chat_id, notify_live=True)
+        )
+        note = "waiting for UI approval" if require_approval else "running now"
+        return {
+            "ok": True,
+            "result": f"OpenClaw task submitted ({note}). Keep chatting; you'll get a [Task result] note when it's done.",
+        }

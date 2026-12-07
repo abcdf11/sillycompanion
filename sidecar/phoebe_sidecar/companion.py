@@ -1,0 +1,545 @@
+"""Lifecycle and permission boundary for the original Phoebe worker services.
+
+Workers emit callbacks on their own threads. Only this coordinator touches the hub
+or SQLite, on FastAPI's event loop. No capture/audio service starts at app launch.
+"""
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import json
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .app import Hub
+
+
+class CompanionRuntime:
+    def __init__(self, hub: Hub) -> None:
+        self.hub = hub
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.live: Any = None
+        self.voice: Any = None
+        self.web: Any = None
+        self.analyst: Any = None
+        self.screen: Any = None
+        self.pc_audio: Any = None
+        self.status = "Ready. Screen and microphone are off."
+        self.subtitle = ""
+        self.listening = False
+        self.speaking = False
+        self.live_chat: str | None = None
+        self.pending_web: dict[int, str] = {}
+        self.pending: dict[str, tuple[dict[str, Any], asyncio.Future[bool]]] = {}
+        self.deadlines = {"screen": 0.0, "audio": 0.0}
+        self.tasks: set[asyncio.Task[Any]] = set()
+        self._mic_lock = asyncio.Lock()
+        self.closed = False
+
+    async def start(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        from .legacy import brain_workspace
+        brain_workspace.ROOT = self.hub.store.path.parent / "brain"
+        brain_workspace.ROOT.mkdir(exist_ok=True)
+        self.queue(self.meter())
+
+    async def meter(self) -> None:
+        previous = 0.0
+        while not self.closed:
+            await asyncio.sleep(.08 if self.speaking else .5)
+            source = self.live if self.live is not None else self.voice
+            amplitude = source.get_current_amplitude() if source is not None and self.speaking else 0.0
+            if amplitude != previous or self.speaking:
+                await self.hub.broadcast("avatar.viseme", {"amplitude": max(0.0, min(1.0, amplitude))})
+                previous = amplitude
+
+    def view(self) -> dict[str, Any]:
+        return {"status": self.status, "subtitle": self.subtitle, "live": self.live is not None,
+                "web": self.web is not None, "voice": self.voice is not None, "mic": self.listening,
+                "speaking": self.speaking, "screen": self.screen is not None, "pc_audio": self.pc_audio is not None,
+                "busy": bool(self.pending_web), "approvals": [p[0] for p in self.pending.values()],
+                "logs": self.hub.store.activity(40)}
+
+    def queue(self, coroutine: Any) -> None:
+        if self.closed or self.loop is None:
+            coroutine.close()
+            return
+        def launch() -> None:
+            async def guard() -> None:
+                try:
+                    await coroutine
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    await self.note(f"Companion action failed: {exc}", "error")
+            task = asyncio.create_task(guard())
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+        self.loop.call_soon_threadsafe(launch)
+
+    async def publish(self) -> None:
+        await self.hub.broadcast("companion.state", self.view())
+
+    async def note(self, text: str, kind: str = "status") -> None:
+        for key in ("api_key", "gemini_api_key", "openclaw_token"):
+            secret = self.hub.settings().get(key)
+            if isinstance(secret, str) and secret:
+                text = text.replace(secret, "[redacted]")
+        self.status = text[:1500]
+        self.hub.store.add_activity(kind, self.status)
+        if kind == "error":
+            await self.hub.broadcast("error", {"message": self.status})
+        await self.publish()
+
+    async def speech_state(self, speaking: bool | None = None, listening: bool | None = None) -> None:
+        if speaking is not None:
+            self.speaking = speaking
+        if listening is not None:
+            self.listening = listening
+        await self.publish()
+
+    def persona(self) -> str:
+        if not self.hub.settings().get("legacy_persona_enabled", True):
+            return ""
+        from .legacy.brain_workspace import build_persona
+        brain = self.hub.store.path.parent / "brain"
+        if not (brain / "SOUL.md").exists():
+            return ""
+        return build_persona() + "\n\nCurrent capabilities override old notes: screen/audio are off unless explicitly shared. All computer actions require a fresh UI approval. Never claim to see or hear content that has not been supplied."
+
+    async def on_reply(self, text: str) -> None:
+        self.subtitle = ""
+        if self.hub.settings().get("voice_enabled") and self.live is None:
+            await self.ensure_voice()
+            self.voice.speak(text)
+
+    async def ensure_voice(self, microphone: bool = False) -> None:
+        if self.voice is None:
+            sfx_dir = self.hub.store.path.parent / "sfx"
+
+            def _build_voice() -> Any:
+                from .legacy.voice_engine import VoiceEngine
+
+                return VoiceEngine(sfx_dir=sfx_dir, enable_stt=False)
+
+            self.voice = await asyncio.to_thread(_build_voice)
+            self.voice.set_muted(True)
+            self.voice.speaking_state_changed.connect(lambda speaking: self.queue(self.speech_state(speaking=speaking)))
+            self.voice.listening_state_changed.connect(lambda listening: self.queue(self.speech_state(listening=listening)))
+            self.voice.speech_transcribed.connect(lambda text: self.queue(self.submit_transcript(text)))
+            self.voice.mic_status_changed.connect(lambda _ok, text: self.queue(self.note(text, "microphone")))
+            self.voice.tts_status_changed.connect(lambda _ok, text: self.queue(self.note(text, "voice")))
+        if microphone:
+            if self.voice._whisper_model is None:
+                await self.note("Loading local Whisper model…", "microphone")
+                await asyncio.to_thread(self.voice.ensure_whisper_loaded)
+            if self.voice._mic_stream is None:
+                import sounddevice
+                opened = await asyncio.to_thread(self.voice._open_mic_stream, sounddevice)
+                if opened is None:
+                    raise ValueError("No usable microphone detected. Check Windows sound input settings.")
+
+    async def submit_transcript(self, text: str) -> None:
+        if not text.strip():
+            return
+        self.subtitle = ""
+        cid = self.hub.active_character_id()
+        if cid is None:
+            return
+        chat_id = self.live_chat or self.hub.ensure_chat(cid)
+        if chat_id in self.hub.generations:
+            self.hub.generations[chat_id].set()
+            for _ in range(40):
+                if chat_id not in self.hub.generations:
+                    break
+                await asyncio.sleep(0.05)
+        message = self.hub.store.add_message(chat_id, "user", text)
+        await self.hub.broadcast("chat.message", {"chat_id": chat_id, "message": message.view()})
+        if self.live is None:
+            if self.web is not None:
+                self.pending_web[self.web.ask(text)] = chat_id
+                await self.publish()
+            else:
+                self.hub.launch(chat_id, self.hub.reserve(chat_id))
+
+    async def live_reply(self, emotion: str, text: str) -> None:
+        if not text.strip() or not self.live_chat:
+            return
+        message = self.hub.store.add_message(self.live_chat, "assistant", text, {"emotion": emotion, "actions": []})
+        await self.hub.broadcast("chat.message", {"chat_id": self.live_chat, "message": message.view()})
+        await self.hub.broadcast("avatar.emotion", {"chat_id": self.live_chat, "emotion": emotion})
+        self.subtitle = text
+        await self.publish()
+
+    async def partial(self, text: str) -> None:
+        self.subtitle = text[-2000:]
+        await self.publish()
+
+    async def web_reply(self, emotion: str, text: str, request_id: int) -> None:
+        chat_id = self.pending_web.pop(request_id, None)
+        if chat_id:
+            message = self.hub.store.add_message(chat_id, "assistant", text, {"emotion": emotion, "actions": []})
+            await self.hub.broadcast("chat.message", {"chat_id": chat_id, "message": message.view()})
+            await self.hub.broadcast("avatar.emotion", {"chat_id": chat_id, "emotion": emotion})
+            await self.on_reply(text)
+        await self.publish()
+
+    async def approval(self, name: str, arguments: dict[str, Any]) -> bool:
+        call_id = uuid.uuid4().hex
+        arguments = json.loads(json.dumps(arguments))
+        record = {"id": call_id, "tool": name, "arguments": arguments, "expires_at": time.time() + 60}
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self.pending[call_id] = (record, future)
+        await self.note(f"Approval requested: {name}", "approval")
+        try:
+            return await asyncio.wait_for(future, timeout=60)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            return False
+        finally:
+            self.pending.pop(call_id, None)
+            await self.publish()
+
+    async def decide(self, call_id: str, allow: bool) -> None:
+        pending = self.pending.get(call_id)
+        if pending is None or pending[1].done():
+            raise ValueError("Approval expired or already answered.")
+        pending[1].set_result(allow)
+        await self.note(f"{'Allowed' if allow else 'Denied'}: {pending[0]['tool']}", "approval")
+
+    def run_pc(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if sys.platform != "win32" or not self.hub.settings().get("pc_control_enabled") or self.live is None or self.closed:
+            return {"ok": False, "error": "PC control is disabled or unavailable."}
+        from .legacy.pc_control import PcController, TOOL_DECLARATIONS
+        from .legacy.context_watcher import get_active_window_title, is_sensitive_window
+        from jsonschema import validate
+        def lower_types(value: Any) -> Any:
+            if isinstance(value, list):
+                return [lower_types(v) for v in value]
+            if isinstance(value, dict):
+                return {k: v.lower() if k == "type" and isinstance(v, str) else lower_types(v) for k, v in value.items()}
+            return value
+        declaration = next((tool for tool in TOOL_DECLARATIONS if tool["name"] == name), None)
+        if declaration is None:
+            return {"ok": False, "error": "Unknown PC tool."}
+        try:
+            validate(arguments, lower_types(declaration["parameters"]))
+        except Exception:
+            return {"ok": False, "error": "Invalid tool arguments."}
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        target = user32.GetForegroundWindow()
+        target_title = get_active_window_title()
+        if is_sensitive_window(target_title) or "phoebe" in target_title.lower():
+            return {"ok": False, "error": "The target is a sensitive window or Phoebe itself; action refused."}
+        immutable = json.loads(json.dumps(arguments))
+        session = self.live
+        allow = asyncio.run_coroutine_threadsafe(self.approval(name, {"target_window": target_title[:200], "parameters": immutable}), self.loop).result(timeout=65)
+        if not allow or not self.hub.settings().get("pc_control_enabled") or self.live is not session:
+            return {"ok": False, "error": "Action denied, expired or revoked."}
+        user32.SetForegroundWindow(target)
+        time.sleep(.15)
+        if user32.GetForegroundWindow() != target:
+            return {"ok": False, "error": "Cannot restore the approved target window; action cancelled."}
+        result = PcController().run(name, immutable)
+        self.queue(self.note(f"{name}: {'completed' if result.get('ok') else 'failed'}", "tool"))
+        return result
+
+    def memory_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        if name not in ("remember", "recall"):
+            return None
+        if self.live is None:
+            return {"ok": False, "error": "The call has ended."}
+        from .legacy.brain_workspace import run_memory_tool
+        if name == "remember":
+            fact = str(arguments.get("fact", "")).strip()[:2000]
+            if not fact:
+                return {"ok": False, "error": "Memory is empty."}
+            session = self.live
+            approved = asyncio.run_coroutine_threadsafe(self.approval("remember", {"fact": fact, "destination": "local Phoebe brain/MEMORY.md"}), self.loop).result(timeout=65)
+            if not approved or self.live is not session:
+                return {"ok": False, "error": "Memory write denied or call ended."}
+            arguments = {"fact": fact}
+        return run_memory_tool(name, arguments)
+
+    def code_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        if name != "write_code_on_screen":
+            return None
+        if sys.platform != "win32" or not self.live or not self.hub.settings().get("pc_control_enabled") or self.deadlines["screen"] <= time.monotonic():
+            return {"ok": False, "error": "Start a call, share your screen and enable PC action proposals first."}
+        from .legacy.pc_control import PcController
+        from .legacy.context_watcher import get_active_window_title, is_sensitive_window
+        title = get_active_window_title()
+        if is_sensitive_window(title) or "phoebe" in title.lower():
+            return {"ok": False, "error": "Cannot write into a sensitive window or Phoebe itself."}
+        session = self.live
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        target = user32.GetForegroundWindow()
+        proposal = self.analyst.write_code(str(arguments.get("instructions", ""))[:4000])
+        if not proposal.get("ok"):
+            return proposal
+        code = str(proposal.get("code", ""))
+        if not code or len(code) > 20000:
+            return {"ok": False, "error": "Generated code is empty or exceeds 20,000 characters."}
+        review = {"target_window": title[:200], "editor_x": proposal.get("editor_x"), "editor_y": proposal.get("editor_y"), "replace_all": True, "code": code, "run_or_submit": False}
+        approved = asyncio.run_coroutine_threadsafe(self.approval(name, review), self.loop).result(timeout=65)
+        if not approved or self.live is not session or not self.hub.settings().get("pc_control_enabled") or self.deadlines["screen"] <= time.monotonic():
+            return {"ok": False, "error": "Code insertion denied, expired or revoked."}
+        user32.SetForegroundWindow(target)
+        time.sleep(.15)
+        if user32.GetForegroundWindow() != target:
+            return {"ok": False, "error": "Cannot restore the approved editor."}
+        controller = PcController()
+        clicked = controller.run("click", {"x": proposal["editor_x"], "y": proposal["editor_y"]})
+        if not clicked.get("ok"):
+            return clicked
+        return controller.run("type_text", {"text": code, "replace_all": True, "press_enter": False})
+
+    def _vision(self, question: str) -> dict[str, Any]:
+        if self.deadlines["screen"] <= time.monotonic() or self.hub.settings().get("pet_blindfold", True):
+            return {"ok": False, "error": "Screen sharing is off. Ask the user to share their screen."}
+        return self.analyst.ask(question)
+
+    async def _ensure_analyst(self) -> None:
+        key = self.hub.settings().get("gemini_api_key", "")
+        if not key:
+            raise ValueError("Add your Gemini API key in Companion settings first.")
+        if self.analyst is None:
+            from .legacy.screen_analyst import ScreenAnalyst
+            self.analyst = ScreenAnalyst(key, lambda *_args: None)
+
+    async def stop_capture(self, which: str) -> None:
+        service = self.screen if which == "screen" else self.pc_audio
+        self.deadlines[which] = 0
+        if which == "screen":
+            self.screen = None
+        else:
+            self.pc_audio = None
+        if service is not None:
+            service.set_paused(True)
+            await asyncio.to_thread(service.stop)
+            await self.publish()
+
+    async def expire_capture(self, which: str, deadline: float) -> None:
+        await asyncio.sleep(60)
+        if self.deadlines[which] == deadline:
+            await self.stop_capture(which)
+            await self.note(f"{which.capitalize()} sharing ended after 60 seconds.", "privacy")
+
+    async def control(self, action: str, text: str = "") -> None:
+        if action == "start_live":
+            if self.live is not None:
+                return
+            settings = self.hub.settings()
+            if not settings.get("gemini_api_key"):
+                raise ValueError("Add your Gemini API key in Companion settings first.")
+            if self.web:
+                await self.control("web_stop")
+            from .legacy.live_brain import LiveBrain
+            runtime = self
+            class ApprovedController:
+                def run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+                    return runtime.run_pc(name, args)
+            self.live = LiveBrain(settings["gemini_api_key"], settings["live_model"], settings["live_voice"], controller=ApprovedController())
+            persona = (self.persona() or "You are Phoebe Chubby, a witty, playful desktop pet. Keep spoken replies natural and concise.") + " Screen and PC audio are off until explicitly shared; request approval for every computer action."
+            if settings.get("openclaw_enabled"):
+                persona += " You also have OpenClaw agent hands via do_task(goal) and task_status() to use the browser, shell, and files on the user's computer (each task asks for UI approval)."
+            self.live.persona = persona
+            cid = self.hub.active_character_id()
+            self.live_chat = self.hub.ensure_chat(cid) if cid else None
+            self.live.vision_tool = self._vision
+            from .agent.openclaw import OPENCLAW_LIVE_TOOLS
+            from .legacy.brain_workspace import MEMORY_TOOLS
+            from .legacy.screen_analyst import CODE_TOOL
+            self.live.extra_tools.extend([(MEMORY_TOOLS, self.memory_tool), ([CODE_TOOL], self.code_tool)])
+            if settings.get("openclaw_enabled"):
+                self.live.extra_tools.append((OPENCLAW_LIVE_TOOLS, self.hub.agent.openclaw.live_tool_handler))
+            self.live.status_changed.connect(lambda text: self.queue(self.note(text, "live")))
+            self.live.error_occurred.connect(lambda text: self.queue(self.note(text, "error")))
+            self.live.speaking_state_changed.connect(lambda active: self.queue(self.speech_state(speaking=active)))
+            self.live.listening_state_changed.connect(lambda active: self.queue(self.speech_state(listening=active)))
+            self.live.user_turn_done.connect(lambda text: self.queue(self.submit_transcript(text)))
+            self.live.reply_partial.connect(lambda text: self.queue(self.partial(text)))
+            self.live.reply_done.connect(lambda emotion, text: self.queue(self.live_reply(emotion, text)))
+            self.live.action_performed.connect(lambda text, _ok: self.queue(self.note(text, "tool")))
+            self.live.mic_status_changed.connect(lambda _ok, text: self.queue(self.note(text, "microphone")))
+            if self.voice:
+                self.voice.stop_speaking()
+            self.live.start()
+            await self.note("Live call started. Microphone is shared with Gemini until you end the call.", "live")
+        elif action == "stop_live":
+            await self.stop_capture("screen")
+            await self.stop_capture("audio")
+            for _record, future in self.pending.values():
+                if not future.done():
+                    future.set_result(False)
+            live, self.live = self.live, None
+            if live:
+                await asyncio.to_thread(live.shutdown)
+            self.speaking = self.listening = False
+            await self.note("Live call ended. Microphone and sharing are off.", "live")
+        elif action in ("ptt_start", "ptt_stop"):
+            if not self.live:
+                raise ValueError("Start a live call first.")
+            self.live.set_muted(True)
+            self.live.set_ptt(action == "ptt_start")
+        elif action in ("mic_start", "mic_stop"):
+            async with self._mic_lock:
+                if self.live:
+                    raise ValueError("End the live call before using local Whisper.")
+                if action == "mic_start":
+                    if self.listening:
+                        return
+                    await self.ensure_voice(microphone=True)
+                    self.voice.start_ptt()
+                    self.listening = True
+                    self.subtitle = "Listening… (click Mic again to send)"
+                    await self.note("Microphone listening… click Mic again to stop and send.", "microphone")
+                else:
+                    if self.voice is None or not self.listening:
+                        self.listening = False
+                        await self.publish()
+                        return
+                    chunks = self.voice.take_ptt_audio()
+                    stream = self.voice._mic_stream
+                    self.voice._mic_stream = None
+                    if stream is not None:
+                        try:
+                            await asyncio.to_thread(stream.stop)
+                            await asyncio.to_thread(stream.close)
+                        except Exception:
+                            pass
+                    self.listening = False
+                    self.subtitle = "Transcribing…"
+                    await self.publish()
+                    text = await asyncio.to_thread(self.voice.transcribe_chunks, chunks, emit=False)
+                    if not text:
+                        self.subtitle = ""
+                        await self.publish()
+                        return
+                    await self.submit_transcript(text)
+        elif action == "install_whisper":
+            await self.note("Downloading Whisper tiny.en to the local model cache…", "model")
+            from faster_whisper import WhisperModel
+            await asyncio.to_thread(WhisperModel, "tiny.en", device="cpu", compute_type="int8")
+            await self.note("Whisper tiny.en is cached and ready.", "model")
+        elif action == "check_screen":
+            if self.hub.settings().get("pet_blindfold"):
+                raise ValueError("Take off the blindfold before checking the screen.")
+            await self._ensure_analyst()
+            # This action is an explicit, one-shot user request, independent of a grant.
+            result = await asyncio.to_thread(self.analyst.ask, text or "Describe what is on my primary screen.")
+            if self.hub.settings().get("pet_blindfold"):
+                await self.note("Screen analysis discarded because the blindfold was enabled.", "privacy")
+                return
+            answer = str(result.get("answer") or result.get("error") or "No screen result.")
+            self.subtitle = answer
+            await self.note(answer, "vision")
+            if result.get("ok"):
+                await self.submit_transcript("I asked you to check my screen. The screen analysis says: " + answer)
+        elif action == "share_screen":
+            if self.hub.settings().get("pet_blindfold"):
+                raise ValueError("Take off the blindfold before sharing the screen.")
+            if not self.live:
+                raise ValueError("Start a live call before sharing your screen.")
+            await self._ensure_analyst()
+            await self.stop_capture("screen")
+            from .legacy.screen_stream import ScreenStreamer
+            deadline = time.monotonic() + 60
+            def send_frame(frame: bytes) -> None:
+                if self.live and self.screen is streamer and self.deadlines["screen"] == deadline and time.monotonic() < deadline and not self.hub.settings().get("pet_blindfold"):
+                    self.live.push_frame(frame)
+            streamer = ScreenStreamer(send_frame)
+            self.screen = streamer
+            self.deadlines["screen"] = deadline
+            self.screen.start()
+            self.queue(self.expire_capture("screen", self.deadlines["screen"]))
+            await self.note("Primary screen shared with Gemini for 60 seconds.", "privacy")
+        elif action == "listen_pc":
+            if not self.live:
+                raise ValueError("Start a live call before sharing PC audio.")
+            await self.stop_capture("audio")
+            from .legacy.pc_audio import PcAudioListener
+            deadline = time.monotonic() + 60
+            self.pc_audio = PcAudioListener(self.hub.settings()["gemini_api_key"], lambda text, _interesting, _hint: self.queue(self.audio_note(text, deadline)), is_suppressed=lambda: self.speaking)
+            self.deadlines["audio"] = deadline
+            self.pc_audio.start()
+            self.queue(self.expire_capture("audio", self.deadlines["audio"]))
+            await self.note("PC audio shared with Gemini for 60 seconds.", "privacy")
+        elif action in ("stop_screen", "stop_pc"):
+            await self.stop_capture("screen" if action == "stop_screen" else "audio")
+        elif action in ("web_start", "web_login", "web_finish"):
+            if self.live:
+                raise ValueError("End the live call before switching to the website brain.")
+            if self.web is None:
+                from .legacy import brain_bridge
+                brain_bridge.NEURO_SYSTEM_PROMPT = (self.persona() or "You are Phoebe Chubby, a witty desktop pet.") + " Screen/audio are off unless the user supplies them. Start every reply with one of [SMUG], [HAPPY], [THINKING], [CHAOTIC], [DEADPAN]."
+                self.web = brain_bridge.BrainBridge(profile_dir=self.hub.store.path.parent / "browser_profile")
+                self.web.response_ready.connect(lambda emotion, text, rid: self.queue(self.web_reply(emotion, text, rid)))
+                self.web.status_changed.connect(lambda text: self.queue(self.note(text, "web")))
+                self.web.error_occurred.connect(lambda text: self.queue(self.web_error(text)))
+                self.web.login_required.connect(lambda text: self.queue(self.note(text, "web")))
+            if action == "web_login":
+                self.web.start_login_flow()
+            elif action == "web_finish":
+                self.web.finish_login_flow()
+            await self.note("Gemini website brain enabled. Complete sign-in in its browser if prompted.", "web")
+        elif action == "web_stop":
+            web, self.web = self.web, None
+            if web:
+                await asyncio.to_thread(web.shutdown)
+            self.pending_web.clear()
+            await self.publish()
+        elif action in ("poke", "grab"):
+            line = "Hey! Watch the cheeks!" if action == "poke" else "Whoa, put me down!"
+            self.subtitle = line
+            await self.hub.broadcast("avatar.emotion", {"emotion": "CHAOTIC"})
+            if self.hub.settings().get("voice_enabled"):
+                await self.ensure_voice()
+                self.voice.speak(line)
+            await self.publish()
+        elif action == "stop_speaking":
+            if self.live:
+                self.live.stop_speaking()
+            if self.voice:
+                self.voice.stop_speaking()
+        else:
+            raise ValueError("Unknown companion action.")
+
+    async def web_error(self, text: str) -> None:
+        self.pending_web.clear()
+        await self.note(text, "error")
+
+    async def audio_note(self, text: str, deadline: float) -> None:
+        if self.deadlines["audio"] == deadline and deadline > time.monotonic() and self.live:
+            self.live.add_screen_note("PC audio, not the user speaking: " + text)
+            await self.note(text, "audio")
+
+    async def configure(self) -> None:
+        if self.hub.settings().get("pet_blindfold", True):
+            await self.stop_capture("screen")
+        if not self.hub.settings().get("voice_enabled") and self.voice:
+            voice, self.voice = self.voice, None
+            await asyncio.to_thread(voice.shutdown)
+        if not self.hub.settings().get("pc_control_enabled"):
+            for _record, future in self.pending.values():
+                if not future.done():
+                    future.set_result(False)
+        await self.publish()
+
+    async def close(self) -> None:
+        await self.control("stop_live")
+        await self.control("web_stop")
+        if self.voice:
+            await asyncio.to_thread(self.voice.shutdown)
+        self.closed = True
+        tasks = list(self.tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
