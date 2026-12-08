@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .live_profiles import CHAT_VOICE_PROFILE
+from .live_profiles import CHAT_VOICE_PROFILE, FULL_DUPLEX_PROTOCOLS
 from .voice import VoiceManager
 
 if TYPE_CHECKING:
@@ -37,6 +37,7 @@ class CompanionRuntime:
         self.analyst: Any = None
         self.screen: Any = None
         self.pc_audio: Any = None
+        self.sing_along: Any = None
         self.status = "Ready. Screen and microphone are off."
         self.subtitle = ""
         self.listening = False
@@ -80,8 +81,11 @@ class CompanionRuntime:
     async def meter(self) -> None:
         previous = (0.0, "sil")
         while not self.closed:
-            await asyncio.sleep(.08 if self.speaking else .5)
-            if self.voice_manager.is_speaking and self.speaking:
+            sing_active = self.sing_along is not None and self.sing_along.is_singing
+            await asyncio.sleep(.06 if (self.speaking or sing_active) else .5)
+            if sing_active:
+                amplitude, viseme = self.sing_along.get_current_viseme()
+            elif self.voice_manager.is_speaking and self.speaking:
                 amplitude, viseme = self.voice_manager.get_current_viseme()
             elif self.speaking:
                 source = self.live if self.live is not None else self.voice
@@ -609,7 +613,19 @@ class CompanionRuntime:
         if action in ("start_live", "start_gemini", "start_live_full"):
             full_mode = action == "start_live_full"
             settings = self.hub.settings()
-            selected = settings["live_profile_id"] if action == "start_live" else ""
+            requested = (text or "").strip() if action == "start_live" else ""
+            if action == "start_live" and requested:
+                target_id = "" if requested == "default" else requested
+                if target_id in ("", CHAT_VOICE_PROFILE) or any(p["id"] == target_id for p in settings["live_profiles"]):
+                    if settings.get("live_profile_id") != target_id:
+                        self.hub.store.update_settings({"live_profile_id": target_id})
+                        await self.hub.broadcast("settings.changed", {"settings": self.hub.public_settings()})
+                        settings = self.hub.settings()
+                else:
+                    raise ValueError("Selected Live profile not found.")
+                selected = target_id
+            else:
+                selected = settings["live_profile_id"] if action == "start_live" else ""
             profile = next((p for p in settings["live_profiles"] if p["id"] == selected), None)
             protocol = CHAT_VOICE_PROFILE if selected == CHAT_VOICE_PROFILE else profile["protocol"] if profile else "gemini"
             if protocol == CHAT_VOICE_PROFILE and not str(settings.get("model") or "").strip():
@@ -640,7 +656,29 @@ class CompanionRuntime:
                 persona = self.live_instructions(chat_id, settings)
                 if protocol != "gemini":
                     assert profile is not None
-                    key = profile["api_key"]
+                    key = profile.get("api_key", "")
+                    if protocol in FULL_DUPLEX_PROTOCOLS:
+                        from .full_duplex import FullDuplexBrain
+
+                        live = FullDuplexBrain(
+                            protocol=protocol,
+                            endpoint=str(profile.get("endpoint") or ""),
+                            model=self.live_model,
+                            voice=str(profile.get("voice") or "default"),
+                            api_key=key,
+                            input_device=str(settings.get("audio_input_device") or ""),
+                            output_device=str(settings.get("audio_output_device") or ""),
+                            instructions=persona,
+                            model_path=str(profile.get("model_path") or ""),
+                            server_command=str(profile.get("server_command") or ""),
+                            ref_audio_path=str(profile.get("ref_audio_path") or ""),
+                            sample_rate=int(profile.get("sample_rate") or 24000),
+                            frame_ms=int(profile.get("frame_ms") or 133),
+                            full_duplex=bool(profile.get("full_duplex", True)),
+                        )
+                        self.attach_live(live)
+                        await self.publish()
+                        return
                     if not key and not profile["endpoint"]:
                         raise ValueError("Save an API key in the Live model profile first.")
                     from .realtime import RealtimeBrain
@@ -764,8 +802,11 @@ class CompanionRuntime:
                 raise ValueError("Start a live call first.")
             if action == "ptt_start" and self.live_chat:
                 self.hub.require_chat(self.live_chat)
-            self.live.set_muted(True)
-            self.live.set_ptt(action == "ptt_start")
+            if self.live_protocol in FULL_DUPLEX_PROTOCOLS:
+                self.live.set_ptt(action == "ptt_start")
+            else:
+                self.live.set_muted(True)
+                self.live.set_ptt(action == "ptt_start")
         elif action in ("mic_start", "mic_stop"):
             async with self._mic_lock:
                 if self.live:
@@ -917,8 +958,113 @@ class CompanionRuntime:
             if self.voice:
                 self.voice.stop_speaking()
             await self.voice_manager.stop()
+            await self.stop_sing_along()
         else:
             raise ValueError("Unknown companion action.")
+
+    def sing_along_view(self) -> dict[str, Any]:
+        if self.sing_along is not None:
+            return dict(self.sing_along.view())
+        return {
+            "running": False,
+            "state": "idle",
+            "model_id": "",
+            "model_name": "",
+            "chunk_sec": 0.2,
+            "block_sec": 0.2,
+            "context_sec": 0.5,
+            "crossfade_ms": 60.0,
+            "pitch_shift": 0,
+            "index_rate": 0.5,
+            "f0_method": "fcpe",
+            "isolate_vocals": True,
+            "separate_vocals": False,
+            "echo_safe": True,
+            "vocal_gain": 0.85,
+            "music_passthrough": False,
+            "music_gain": 1.0,
+            "remove_original_vocals": True,
+            "capture_device": "",
+            "chunks_sung": 0,
+            "last_latency_ms": 0,
+            "estimated_delay_ms": 0,
+            "underruns": 0,
+            "echo_locked": False,
+            "error": None,
+        }
+
+    async def start_sing_along(self, params: dict[str, Any]) -> dict[str, Any]:
+        await self.voice_manager.stop()
+        await self.stop_sing_along()
+        model = self.hub.song_covers.get_model(str(params.get("model_id") or ""))
+        if model is None:
+            raise ValueError("Select or register a voice cover model first.")
+
+        from .voice.sing_along import SingAlongConfig, SingAlongSession
+
+        settings = self.hub.settings()
+        cfg = SingAlongConfig(
+            model_id=model["id"],
+            model_name=model["name"],
+            pitch_shift=int(params.get("pitch_shift", model.get("default_pitch", 0)) or 0),
+            index_rate=float(params.get("index_rate", 0.5) if params.get("index_rate") is not None else 0.5),
+            f0_method=str(params.get("f0_method") or model.get("f0_method") or "fcpe"),
+            block_sec=float(params.get("block_sec") or 0.2),
+            context_sec=float(params.get("context_sec") or 0.5),
+            crossfade_ms=float(params.get("crossfade_ms") or 60.0),
+            isolate_vocals=bool(params.get("isolate_vocals", True)),
+            separate_vocals=bool(params.get("separate_vocals", False)),
+            echo_safe=bool(params.get("echo_safe", True)),
+            vocal_gain=float(params.get("vocal_gain") or 0.85),
+            music_passthrough=bool(params.get("music_passthrough", False)),
+            music_gain=float(params.get("music_gain") if params.get("music_gain") is not None else 1.0),
+            remove_original_vocals=bool(params.get("remove_original_vocals", True)),
+            capture_device=str(params.get("capture_device") or settings.get("audio_output_device") or ""),
+            output_device=str(params.get("output_device") or settings.get("audio_output_device") or ""),
+        )
+
+        def _on_state(view: dict[str, Any]) -> None:
+            async def _push() -> None:
+                st = view.get("state")
+                if st == "singing":
+                    self.subtitle = f"♪ Singing along: {view.get('model_name') or 'RVC'}"
+                elif st in ("converting", "loading"):
+                    self.subtitle = f"♪ Loading voice ({view.get('model_name') or 'RVC'})…"
+                elif st == "listening":
+                    self.subtitle = "♪ Listening to background song…"
+                elif self.subtitle.startswith("♪ "):
+                    self.subtitle = ""
+                await self.hub.broadcast("sing_along.state", view)
+                await self.publish()
+
+            self.queue(_push())
+
+        session = SingAlongSession(
+            self.hub.song_covers,
+            cfg,
+            on_state=_on_state,
+            on_speaking=lambda speaking: self.queue(self.speech_state(speaking=speaking)),
+            is_externally_speaking=lambda: self.voice_manager.is_speaking or (self.live is not None and self.speaking),
+        )
+        self.sing_along = session
+        session.start()
+        view = session.view()
+        await self.hub.broadcast("avatar.emotion", {"emotion": "HAPPY"})
+        await self.hub.broadcast("sing_along.state", view)
+        await self.note(f"Live RVC sing-along listening for background music with {model['name']}.", "voice")
+        return view
+
+    async def stop_sing_along(self) -> dict[str, Any]:
+        sess, self.sing_along = self.sing_along, None
+        if sess is not None:
+            await asyncio.to_thread(sess.stop)
+        if self.subtitle.startswith("♪ "):
+            self.subtitle = ""
+        self.speaking = False
+        view = self.sing_along_view()
+        await self.hub.broadcast("sing_along.state", view)
+        await self.publish()
+        return view
 
     async def web_error(self, text: str) -> None:
         self.pending_web.clear()
@@ -947,6 +1093,7 @@ class CompanionRuntime:
         await self.publish()
 
     async def close(self) -> None:
+        await self.stop_sing_along()
         await self.control("stop_live")
         await self.control("web_stop")
         await self.voice_manager.stop()

@@ -140,10 +140,17 @@ class OpenClawAgent:
         self.broker = broker
         self._session = f"sillycompanion-{uuid.uuid4().hex[:8]}"
         self._running_task: tuple[str, float] | None = None
+        self._cancel_event: asyncio.Event | None = None
         self._reachable = False
         self._last_error: str | None = None
         self._last_result: dict[str, Any] | None = None
         self._lock = asyncio.Lock()
+
+    def cancel_current(self) -> bool:
+        if self._cancel_event is not None and not self._cancel_event.is_set():
+            self._cancel_event.set()
+            return True
+        return False
 
     def _resolve_token(self) -> str:
         return discover_openclaw_token(
@@ -298,6 +305,8 @@ class OpenClawAgent:
                 }
             ).encode("utf-8")
 
+            timeout_sec = max(60, min(3600, int(self.hub.settings().get("openclaw_timeout_sec") or 900)))
+
             def _call_gateway() -> tuple[bool, str]:
                 try:
                     req = urllib.request.Request(
@@ -306,7 +315,7 @@ class OpenClawAgent:
                         headers=self._headers(token),
                         method="POST",
                     )
-                    with self._opener().open(req, timeout=300) as resp:
+                    with self._opener().open(req, timeout=timeout_sec) as resp:
                         data = json.loads(resp.read().decode("utf-8"))
                     content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
                     text = str(content).strip()
@@ -318,9 +327,20 @@ class OpenClawAgent:
                 except Exception as exc:
                     return False, self._redact(f"OpenClaw request failed: {exc}", token)
 
+            cancel_ev = asyncio.Event()
+            self._cancel_event = cancel_ev
+            gateway_task = asyncio.ensure_future(asyncio.to_thread(_call_gateway))
+            stop_task = asyncio.ensure_future(cancel_ev.wait())
             try:
-                ok, raw_answer = await asyncio.to_thread(_call_gateway)
+                done, _ = await asyncio.wait({gateway_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+                if gateway_task in done:
+                    ok, raw_answer = gateway_task.result()
+                else:
+                    ok, raw_answer = False, "OpenClaw task cancelled by user."
             finally:
+                if not stop_task.done():
+                    stop_task.cancel()
+                self._cancel_event = None
                 self._running_task = None
 
             answer = raw_answer[:MAX_TOOL_OUTPUT_CHARS]

@@ -32,7 +32,7 @@ logger = logging.getLogger("phoebe.pc")
 IS_WIN = sys.platform.startswith("win")
 
 WINDOW_INDEPENDENT_TOOLS: frozenset[str] = frozenset(
-    {"open_url", "open_app", "media_control", "focus_window", "list_windows"}
+    {"open_url", "open_app", "media_control", "focus_window", "list_windows", "wait", "screenshot"}
 )
 
 _DISALLOWED_URL_SCHEMES = ("javascript:", "file:", "data:", "vbscript:", "cmd:", "powershell:")
@@ -305,6 +305,50 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "list_windows",
         "description": "List visible non-sensitive desktop window titles so you can see what apps are currently open.",
         "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "paste_text",
+        "description": (
+            "Paste multi-line text or code cleanly via the clipboard into the currently focused editor, "
+            "prompt box, or notebook cell (can optionally press 'shift+enter' or 'ctrl+enter' afterwards "
+            "to run the cell)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "text": {"type": "STRING", "description": "Complete text or code block to paste."},
+                "replace_all": {"type": "BOOLEAN", "description": "Select all (ctrl+a) before pasting."},
+                "press_enter": {"type": "BOOLEAN", "description": "Press Enter after pasting."},
+                "submit_keys": {
+                    "type": "STRING",
+                    "description": "Optional key chord to press after pasting (e.g. 'shift+enter' to run a Kaggle/Jupyter cell).",
+                },
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "wait",
+        "description": "Pause briefly (1-30 seconds) while a web page, build, download, or notebook cell runs.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "seconds": {"type": "NUMBER", "description": "Seconds to wait (0.5 to 30, default 3)."},
+            },
+        },
+    },
+    {
+        "name": "screenshot",
+        "description": (
+            "Capture a screenshot of the user's primary monitor so you can inspect visual state, buttons, "
+            "click coordinates (0-1000 grid), or notebook/program output."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "max_width": {"type": "INTEGER", "description": "Max image width in pixels (384-1280, default 1024)."},
+            },
+        },
     },
 ]
 
@@ -582,6 +626,26 @@ class PcController:
 
     def _do_type_text(self, text: str, press_enter: bool = False, replace_all: bool = False) -> str:
         return self.paste_text(text or "", replace_all=replace_all, press_enter=press_enter)
+
+    def _do_paste_text(
+        self,
+        text: str,
+        replace_all: bool = False,
+        press_enter: bool = False,
+        submit_keys: str = "",
+    ) -> str:
+        out = self.paste_text(text or "", replace_all=bool(replace_all), press_enter=bool(press_enter))
+        chord = (submit_keys or "").strip()
+        if chord and not (press_enter and chord.lower() == "enter"):
+            time.sleep(0.08)
+            self._do_press_keys(chord)
+            return f"{out} and pressed {chord}"
+        return out
+
+    def _do_wait(self, seconds: float = 3.0) -> str:
+        sec = max(0.5, min(30.0, float(seconds if seconds is not None else 3.0)))
+        time.sleep(sec)
+        return f"waited {sec:.1f}s"
 
     def paste_text(self, text: str, replace_all: bool = False, press_enter: bool = False) -> str:
         """Insert text via the clipboard in one go (editors can't auto-indent/auto-close it)."""

@@ -15,11 +15,36 @@ export const promptBlockSchema = z.object({
 export type PromptBlock = z.infer<typeof promptBlockSchema>;
 
 export const liveProfileSchema = z.object({
-  id: z.string(), name: z.string(), protocol: z.enum(['gemini', 'openai', 'grok']),
-  model: z.string(), voice: z.string(), endpoint: z.string(), has_api_key: z.boolean(),
+  id: z.string(),
+  name: z.string(),
+  protocol: z.enum(['gemini', 'openai', 'grok', 'haru', 'speech_cpp', 'moshi']),
+  model: z.string(),
+  voice: z.string(),
+  endpoint: z.string(),
+  model_path: z.string().default(''),
+  server_command: z.string().default(''),
+  ref_audio_path: z.string().default(''),
+  sample_rate: z.number().default(24000),
+  frame_ms: z.number().default(133),
+  full_duplex: z.boolean().default(true),
+  has_api_key: z.boolean(),
 });
 export type LiveProfile = z.infer<typeof liveProfileSchema>;
-export type LiveProfileDraft = Omit<LiveProfile, 'id' | 'has_api_key'> & { id?: string; api_key?: string };
+export type LiveProfileDraft = {
+  id?: string;
+  name: string;
+  protocol: LiveProfile['protocol'];
+  model: string;
+  voice: string;
+  endpoint: string;
+  api_key?: string;
+  model_path?: string;
+  server_command?: string;
+  ref_audio_path?: string;
+  sample_rate?: number;
+  frame_ms?: number;
+  full_duplex?: boolean;
+};
 
 export const settingsSchema = z.object({
   user_name: z.string(), persona_description: z.string(), active_character_id: z.string().nullable(),
@@ -100,20 +125,42 @@ export const settingsSchema = z.object({
   heartbeat_quiet_end: z.number().default(8),
   heartbeat_allow_chat: z.boolean().default(false),
   agent_tool_instructions: z.boolean().default(true),
+  agent_max_steps: z.number().default(20),
   openclaw_enabled: z.boolean().default(false),
   openclaw_url: z.string().default('http://127.0.0.1:18800'),
   openclaw_token: z.boolean().default(false),
   openclaw_model: z.string().default('openclaw/default'),
   openclaw_require_approval: z.boolean().default(true),
+  openclaw_timeout_sec: z.number().default(900),
   memory_enabled: z.boolean().default(false),
   memory_top_k: z.number().default(4),
   memory_embedding_model: z.string().default(''),
   databank_enabled: z.boolean().default(false),
   databank_top_k: z.number().default(4),
-  image_provider: z.enum(['pollinations', 'a1111', 'comfyui', 'openai']).default('pollinations'),
+  image_provider: z.enum(['pollinations', 'a1111', 'comfyui', 'sd_cpp', 'openai']).default('pollinations'),
   image_url: z.string().default(''),
   image_api_key: z.boolean().default(false),
   image_model: z.string().default(''),
+  image_negative_prompt: z.string().default('blurry, low quality, deformed, watermark'),
+  image_prompt_prefix: z.string().default(''),
+  image_prompt_suffix: z.string().default(''),
+  image_width: z.number().default(768),
+  image_height: z.number().default(768),
+  image_steps: z.number().default(24),
+  image_cfg: z.number().default(7),
+  image_sampler: z.string().default(''),
+  image_seed: z.number().default(-1),
+  image_comfy_workflow_json: z.string().default(''),
+  image_sd_cpp_args: z.string().default(''),
+  image_fallback_free: z.boolean().default(true),
+  vision_mode: z.enum(['auto', 'native', 'caption']).default('auto'),
+  vision_model: z.string().default(''),
+  vision_api_base: z.string().default(''),
+  vision_api_key: z.boolean().default(false),
+  vision_prompt: z.string().default(''),
+  vision_max_edge: z.number().default(1024),
+  vision_max_images: z.number().default(4),
+  vision_fallback_free: z.boolean().default(true),
   translate_provider: z.enum(['llm', 'libretranslate', 'deepl']).default('llm'),
   translate_url: z.string().default(''),
   translate_api_key: z.boolean().default(false),
@@ -123,10 +170,20 @@ export const settingsSchema = z.object({
   theme_custom_css_enabled: z.boolean().default(true),
 });
 export type Settings = z.infer<typeof settingsSchema>;
-export type SettingsPatch = Partial<Omit<Settings, 'api_key' | 'gemini_api_key' | 'openclaw_token' | 'elevenlabs_api_key' | 'novelai_api_key' | 'horde_api_key' | 'image_api_key' | 'translate_api_key' | 'active_character_id' | 'live_profiles'>> & {
+export type SettingsPatch = Partial<Omit<Settings, 'api_key' | 'gemini_api_key' | 'openclaw_token' | 'elevenlabs_api_key' | 'novelai_api_key' | 'horde_api_key' | 'image_api_key' | 'vision_api_key' | 'translate_api_key' | 'active_character_id' | 'live_profiles'>> & {
   api_key?: string; gemini_api_key?: string; openclaw_token?: string; elevenlabs_api_key?: string;
-  novelai_api_key?: string; horde_api_key?: string; image_api_key?: string; translate_api_key?: string;
+  novelai_api_key?: string; horde_api_key?: string; image_api_key?: string; vision_api_key?: string; translate_api_key?: string;
 };
+export const attachmentSchema = z.object({
+  filename: z.string(),
+  mime: z.string().default('image/png'),
+  width: z.number().default(0),
+  height: z.number().default(0),
+  caption: z.string().default(''),
+  kind: z.enum(['attachment', 'generated']).default('attachment'),
+  prompt: z.string().default(''),
+});
+export type MessageAttachment = z.infer<typeof attachmentSchema>;
 export const characterSchema = z.object({ id: z.string(), name: z.string(), creator: z.string(), tags: z.array(z.string()), has_avatar: z.boolean(), updated_at: z.number() });
 export type Character = z.infer<typeof characterSchema>;
 /** One tool call the model made while writing a reply (approval-gated in the sidecar). */
@@ -139,6 +196,7 @@ export const messageSchema = z.object({
   id: z.string(), chat_id: z.string(), ordinal: z.number(), role: z.enum(['user', 'assistant', 'system']),
   text: z.string(), swipe_id: z.number(), swipe_count: z.number(), emotion: z.string().nullable(), actions: z.array(z.string()), created_at: z.number(),
   tool_steps: z.array(toolStepSchema).optional(),
+  attachments: z.array(attachmentSchema).optional(),
   speaker_id: z.string().nullable().optional(),
   speaker_name: z.string().nullable().optional(),
 });
@@ -188,7 +246,7 @@ export const lorebookDetailSchema = z.object({
 export type LorebookDetail = z.infer<typeof lorebookDetailSchema>;
 export const companionSchema = z.object({
   status: z.string(), subtitle: z.string(), live: z.boolean(), web: z.boolean(), voice: z.boolean(), mic: z.boolean(), speaking: z.boolean(), screen: z.boolean(), pc_audio: z.boolean(), busy: z.boolean(),
-  live_protocol: z.enum(['', 'chat', 'gemini', 'openai', 'grok']).default(''),
+  live_protocol: z.enum(['', 'chat', 'gemini', 'openai', 'grok', 'haru', 'speech_cpp', 'moshi']).default(''),
   approvals: z.array(z.object({ id: z.string(), tool: z.string(), arguments: z.record(z.string(), z.unknown()), expires_at: z.number() })),
   logs: z.array(z.object({ id: z.string(), kind: z.string(), text: z.string(), created_at: z.number() })),
 });
@@ -291,6 +349,7 @@ export const openclawStateSchema = z.object({
 
 export const agentStateSchema = z.object({
   approvals: z.array(agentApprovalSchema).default([]),
+  active_scopes: z.array(z.object({ task_id: z.string(), scope: z.string(), expires_at: z.number() })).default([]),
   mcp_servers: z.array(mcpServerSchema).default([]),
   mcp_tools: z.array(mcpToolSchema).default([]),
   triggers: z.array(heartbeatTriggerSchema).default([]),
@@ -432,6 +491,82 @@ export const ttsModelSchema = z.object({
 });
 export type LocalTtsModel = z.infer<typeof ttsModelSchema>;
 
+export const s2sModelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  engine: z.string(),
+  protocol: z.enum(['haru', 'speech_cpp', 'moshi']).default('haru'),
+  endpoint: z.string().default(''),
+  model_path: z.string().default(''),
+  server_command: z.string().default(''),
+  ref_audio_path: z.string().default(''),
+  sample_rate: z.number().default(24000),
+  frame_ms: z.number().default(133),
+  full_duplex: z.boolean().default(true),
+  created_at: z.number().default(0),
+  updated_at: z.number().default(0),
+});
+export type LocalS2sModel = z.infer<typeof s2sModelSchema>;
+
+export const songCoverModelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  engine: z.string(),
+  source: z.string().default('imported'),
+  model_path: z.string().default(''),
+  index_path: z.string().default(''),
+  ref_audio_path: z.string().default(''),
+  api_url: z.string().default(''),
+  command_template: z.string().default(''),
+  default_pitch: z.number().default(0),
+  f0_method: z.string().default('rmvpe'),
+  created_at: z.number().default(0),
+  updated_at: z.number().default(0),
+});
+export type SongCoverModel = z.infer<typeof songCoverModelSchema>;
+
+export const songCoverTrackSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  filename: z.string(),
+  model_id: z.string().default(''),
+  model_name: z.string().default(''),
+  pitch_shift: z.number().default(0),
+  duration_sec: z.number().default(0),
+  bytes: z.number().default(0),
+  created_at: z.number().default(0),
+});
+export type SongCoverTrack = z.infer<typeof songCoverTrackSchema>;
+
+export const singAlongStateSchema = z.object({
+  running: z.boolean().default(false),
+  state: z.string().default('idle'),
+  model_id: z.string().default(''),
+  model_name: z.string().default(''),
+  chunk_sec: z.number().default(0.2),
+  block_sec: z.number().default(0.2),
+  context_sec: z.number().default(0.5),
+  crossfade_ms: z.number().default(60),
+  pitch_shift: z.number().default(0),
+  index_rate: z.number().default(0.5),
+  f0_method: z.string().default('fcpe'),
+  isolate_vocals: z.boolean().default(true),
+  separate_vocals: z.boolean().default(false),
+  echo_safe: z.boolean().default(true),
+  vocal_gain: z.number().default(0.85),
+  music_passthrough: z.boolean().default(false),
+  music_gain: z.number().default(1),
+  remove_original_vocals: z.boolean().default(true),
+  capture_device: z.string().default(''),
+  chunks_sung: z.number().default(0),
+  last_latency_ms: z.number().default(0),
+  estimated_delay_ms: z.number().default(0),
+  underruns: z.number().default(0),
+  echo_locked: z.boolean().default(false),
+  error: z.string().nullable().default(null),
+});
+export type SingAlongState = z.infer<typeof singAlongStateSchema>;
+
 export const workbenchStateSchema = z.object({
   providers: z.array(providerCatalogItemSchema).default([]),
   model_presets: z.array(modelPresetSchema).default([]),
@@ -443,6 +578,10 @@ export const workbenchStateSchema = z.object({
   saved_presets: z.array(savedPresetSchema).default([]),
   themes: z.array(themeItemSchema).default([]),
   tts_models: z.array(ttsModelSchema).default([]),
+  s2s_models: z.array(s2sModelSchema).default([]),
+  song_cover_models: z.array(songCoverModelSchema).default([]),
+  song_cover_tracks: z.array(songCoverTrackSchema).default([]),
+  sing_along: singAlongStateSchema.optional(),
 });
 export type WorkbenchState = z.infer<typeof workbenchStateSchema>;
 
@@ -455,7 +594,7 @@ export const snapshotSchema = z.object({
   lorebooks: z.array(lorebookSummarySchema).default([]),
   avatar_packs: z.array(avatarPackSchema).default([]),
   cubism_core_installed: z.boolean().default(false),
-  agent: agentStateSchema.default({ approvals: [], mcp_servers: [], mcp_tools: [], triggers: [], tasks: [] }),
+  agent: agentStateSchema.default({ approvals: [], active_scopes: [], mcp_servers: [], mcp_tools: [], triggers: [], tasks: [] }),
   generating_chat_ids: z.array(z.string()).default([]),
   companion: companionSchema,
   memory: z.object({ enabled: z.boolean(), backend: z.string(), count: z.number() }).optional(),
@@ -519,8 +658,33 @@ const payloads = {
   'memory.list': z.object({ backend: z.string(), count: z.number(), episodes: z.array(memoryEpisodeSchema) }),
   'memory.results': z.object({ query: z.string(), episodes: z.array(memoryEpisodeSchema) }),
   'backend.models': z.object({ models: z.array(z.string()) }),
+  'song_cover.status': z.object({ reachable: z.boolean(), url: z.string(), gradio: z.boolean(), endpoints: z.array(z.string()).default([]), error: z.string().nullable().default(null) }),
+  'sing_along.state': singAlongStateSchema,
   'workbench.state': workbenchStateSchema,
-  'image.generated': z.object({ filename: z.string(), prompt: z.string(), provider: z.string(), bytes: z.number() }),
+  'image.generated': z.object({
+    filename: z.string(),
+    mime: z.string().optional(),
+    prompt: z.string(),
+    provider: z.string(),
+    requested_provider: z.string().optional(),
+    fallback_used: z.boolean().optional(),
+    fallback_reason: z.string().optional(),
+    bytes: z.number(),
+  }),
+  'image.models': z.object({
+    provider: z.string(),
+    models: z.array(z.string()).default([]),
+    samplers: z.array(z.string()).default([]),
+    loras: z.array(z.string()).default([]),
+    error: z.string().nullable().default(null),
+  }),
+  'vision.captioned': z.object({
+    filename: z.string(),
+    caption: z.string(),
+    provider: z.string(),
+    fallback_used: z.boolean().optional(),
+    fallback_reason: z.string().optional(),
+  }),
   'translate.result': z.object({ text: z.string(), target_lang: z.string(), provider: z.string(), message_id: z.string().optional() }),
   'script.result': z.object({ output: z.string(), pipe: z.string(), steps: z.array(z.object({ command: z.string(), result: z.string() })) }),
   'databank.results': z.object({ query: z.string(), hits: z.array(databankHitSchema) }),
@@ -538,7 +702,7 @@ export function parseServerEvent(raw: string): ServerEvent {
 }
 export interface Requests {
   hello: { client: 'pet' | 'studio'; version: string };
-  'chat.send': { chat_id?: string; text: string };
+  'chat.send': { chat_id?: string; text: string; attachments?: MessageAttachment[] };
   'chat.regenerate': { chat_id: string; message_id?: string };
   'chat.swipe': { chat_id: string; message_id: string; index: number };
   'chat.edit': { chat_id: string; message_id: string; text: string };
@@ -570,7 +734,8 @@ export interface Requests {
   'agent.mcp_connect': { server_id: string };
   'agent.mcp_disconnect': { server_id: string };
   'agent.mcp_call': { server_id: string; tool_name: string; arguments: Record<string, unknown> };
-  'agent.approval_decide': { call_id: string; allow: boolean };
+  'agent.approval_decide': { call_id: string; allow: boolean; grant_scope_sec?: number };
+  'agent.revoke_scopes': Record<string, never>;
   'agent.trigger_save': { trigger_id?: string | null; name: string; kind: 'interval' | 'idle' | 'app_change'; enabled: boolean; interval_sec: number; cooldown_sec: number; match_pattern: string; action: 'silent' | 'animate' | 'chat'; prompt: string };
   'agent.trigger_delete': { trigger_id: string };
   'agent.trigger_run': { trigger_id: string };
@@ -578,6 +743,7 @@ export interface Requests {
   'agent.vision_capture': { max_width?: number };
   'agent.openclaw_ping': Record<string, never>;
   'agent.openclaw_run': { goal: string; chat_id?: string | null };
+  'agent.openclaw_cancel': Record<string, never>;
   'preset.import': { preset: Record<string, unknown> };
   'preset.export': { name?: string };
   'preset.save': { preset_id?: string | null; name: string; kind?: 'chat_completion' | 'instruct' | 'sampler' | 'full'; data?: Record<string, unknown> };
@@ -611,11 +777,40 @@ export interface Requests {
   'databank.toggle': { doc_id: string; enabled?: boolean };
   'databank.delete': { doc_id: string };
   'databank.search': { query: string; character_id?: string | null; chat_id?: string | null; limit?: number };
-  'image.generate': { prompt: string; chat_id?: string | null };
+  'image.generate': { prompt: string; chat_id?: string | null; mode?: 'prompt' | 'scene' | 'you' | 'me' | 'background' | 'last' };
+  'image.list_models': { provider?: 'pollinations' | 'a1111' | 'comfyui' | 'sd_cpp' | 'openai'; url?: string; model?: string };
+  'vision.caption': { filename: string; kind?: 'attachment' | 'generated'; prompt?: string };
   'translate.run': { text: string; target_lang?: string; message_id?: string | null };
   'tts.register_path': { model_path: string; name?: string; engine?: 'auto' | 'piper_onnx' | 'kokoro_onnx' | 'gpt_sovits_ref'; config_path?: string; voices_path?: string; voice?: string; prompt_text?: string; lang?: string };
   'tts.delete': { model_id: string };
   'tts.test': { text?: string };
+  's2s.register': { model_path?: string; name?: string; engine?: 'auto' | 'haru_gguf' | 'haru_hf' | 'moshi_local' | 'custom_s2s'; server_command?: string; ref_audio_path?: string; endpoint?: string; sample_rate?: number; frame_ms?: number; full_duplex?: boolean; create_live_profile?: boolean };
+  's2s.delete': { model_id: string };
+  'song_cover.ping': { api_url?: string };
+  'song_cover.register_model': { model_path?: string; index_path?: string; ref_audio_path?: string; name?: string; engine?: 'auto' | 'ai_rvc' | 'rvc_v2' | 'sovits_svc' | 'seed_vc' | 'rvc_api'; api_url?: string; command_template?: string; default_pitch?: number; f0_method?: 'rmvpe' | 'fcpe' | 'crepe' | 'harvest' };
+  'song_cover.delete_model': { model_id: string };
+  'song_cover.play': { track_id: string };
+  'song_cover.stop': Record<string, never>;
+  'song_cover.delete_track': { track_id: string };
+  'sing_along.start': {
+    model_id: string;
+    pitch_shift?: number;
+    index_rate?: number;
+    f0_method?: 'rmvpe' | 'fcpe' | 'crepe' | 'harvest';
+    block_sec?: number;
+    context_sec?: number;
+    crossfade_ms?: number;
+    isolate_vocals?: boolean;
+    separate_vocals?: boolean;
+    echo_safe?: boolean;
+    vocal_gain?: number;
+    music_passthrough?: boolean;
+    music_gain?: number;
+    remove_original_vocals?: boolean;
+    capture_device?: string;
+    output_device?: string;
+  };
+  'sing_along.stop': Record<string, never>;
   'settings.update': { patch: SettingsPatch };
   'context.active_window': { title: string };
   'prompt.inspect': { chat_id: string };

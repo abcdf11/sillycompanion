@@ -167,6 +167,13 @@ Implemented independently in `sidecar/phoebe_sidecar/themes.py`, SQLite `themes`
 `sidecar/phoebe_sidecar/app.py` (`theme.import`, `theme.save`, `theme.apply`, `theme.delete`,
 `theme.export`, `theme.reset`), `apps/desktop/src/lib/themeRuntime.ts`, and `ThemePanel.tsx`:
 
+- **Appearance editor.** Rechecked the **UI Theme** controls in `public/index.html` and the
+  theme save/apply routines at reference commit `82b64a45c34facbc98ff4b9f33c067d3ccab6a17`
+  on 2026-12-08. Studio follows the preset, Flat/Bubbles/Document, avatar shape, color,
+  slider, and effects conventions. Choosing a preset applies it immediately. Draft controls
+  update a local sample conversation until the user saves or discards them. The sliders use
+  the reference ranges and accommodate existing presets with wider values.
+
 - **JSON Theme Schema:** Imports, customizes, persists, and exports standard SillyTavern `.json`
   themes with all 10 `--SmartTheme*` color variables (`--SmartThemeBodyColor`,
   `--SmartThemeEmColor`, `--SmartThemeUnderlineColor`, `--SmartThemeQuoteColor`,
@@ -176,6 +183,19 @@ Implemented independently in `sidecar/phoebe_sidecar/themes.py`, SQLite `themes`
   `0=Default` / `1=Bubbles` / `2=Document`, `avatar_style` `0=Round` / `1=Rectangular` /
   `2=Square` / `3=Rounded`, `fast_ui_mode`, `noShadows`, `waifuMode`), and unknown ST fields
   preserved on export round-trip.
+- **Whole-UI Token Mapping:** The Studio stylesheet reads only semantic design tokens (`--text`,
+  `--text-muted`, `--bg`, `--surface`, `--border`, `--accent`, `--user-bubble`, `--bot-bubble`, …).
+  An active ST theme maps its ten `--SmartTheme*` colors onto those tokens, so every panel, form,
+  card, bubble and button follows the theme. Muted text, hovers and subtle borders are derived
+  with `color-mix` from the theme's own colors. The Quote color doubles as the UI accent, which
+  matches how ST highlights with it.
+- **Opaque Backstop for Translucent Tints:** ST composites `chat_tint_color` /
+  `blur_tint_color` over its wallpaper (inspected `default/content/themes/Azure.json` at commit
+  `82b64a4`: `chat_tint_color: rgba(23, 23, 23, 0)`). SillyCompanion has no wallpaper, so
+  `themeRuntime.ts` paints tints over an opaque base. The base is dark when the theme's main text
+  is light and light otherwise, and black/white foregrounds are chosen by WCAG contrast for the
+  accent button and user bubble. All five bundled ST sample themes plus the built-in Default and
+  Light themes measured ≥ 4.5:1 for body, muted, meta and button text.
 - **Selector Compatibility Hooks (Studio-only):** `StudioWindow` exposes `#sheld`, `#chat`,
   `.mes` (`is_user="true|false"`), `.mesAvatarWrapper`, `.avatar`, `.mes_block`, `.ch_name`,
   `.name_text`, `.mes_text`, `#send_form`, and `#send_textarea`, plus matching `body` classes

@@ -1,1 +1,76 @@
-.pet-tools{display:flex;align-items:center;gap:3px;margin:2px 0 7px;background:#211f31ed;border:1px solid #64567170;border-radius:12px;padding:4px}.pet-tools button{border:0;background:transparent;padding:5px 7px;color:#aea0c9;font-size:10px}.pet-tools button[aria-pressed=true]{background:#524266;color:#f0dfff}.companion-status{display:flex;align-items:center;gap:10px;padding:16px 18px;border:1px solid #3b3450;background:#28233466;border-radius:10px;margin-bottom:28px;font-size:12px;line-height:1.7}.toggle-grid{display:grid;gap:10px}.toggle-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:10px 0;border-bottom:1px solid #2a2e3b;margin:0}.toggle-row:last-child{border:0}.toggle-row strong{font-size:12px;color:#cfc7e0;font-weight:550}.toggle-row small{max-width:550px}.toggle-row input{width:17px;height:17px;accent-color:#bca5e9;flex-shrink:0}.feature-buttons{display:flex;flex-wrap:wrap;gap:9px}.feature-buttons button{font-size:11px}.privacy-status{color:#9bb4a7;font-size:11px;margin:18px 0 0}.activity-log{max-height:330px;overflow:auto;scrollbar-width:thin}.activity-log>div{border-bottom:1px solid #2b2e3a;padding:10px 0}.activity-log time{color:#748199;font-size:10px;margin-right:10px}.activity-log p{font-size:11px;color:#b6bfd1;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;margin:7px 0}.approval-toast{position:fixed;right:25px;bottom:25px;width:min(460px,calc(100vw - 50px));z-index:50;background:#252031;border:1px solid #bda3e2;border-radius:14px;padding:22px;box-shadow:0 16px 60px #0009}.approval-toast h3{margin:10px 0}.approval-toast pre{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.approval-toast p{font-size:11px}
+/* Companion, agent and pet controls. Colours come from the tokens in styles.css. */
+.pet-tools { display: flex; align-items: center; gap: 3px; margin: 2px 0 7px; background: color-mix(in srgb, var(--surface) 94%, transparent); border: 1px solid var(--border-strong); border-radius: 12px; padding: 4px; box-shadow: 0 6px 20px var(--shadow); }
+.pet-tools button { border: 0; background: transparent; padding: 5px 8px; min-height: 28px; color: var(--text-muted); font-size: 11.5px; }
+.pet-tools button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border: 0; }
+.pet-tools button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); }
+.pet-call-wrap { position: relative; display: inline-flex; }
+.pet-call-dropdown {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 210px;
+  max-width: 320px;
+  width: max-content;
+  padding: 4px;
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px var(--shadow);
+  animation: pop-in var(--t-fast) var(--ease);
+}
+.pet-tools .pet-call-dropdown button {
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  padding: 7px 10px;
+  min-height: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+.pet-tools .pet-call-dropdown button:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 0;
+}
+
+.companion-status { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 1px solid var(--accent-ring); background: var(--accent-soft); border-radius: var(--radius); margin-bottom: 22px; font-size: 13px; line-height: 1.6; color: var(--text); }
+
+.toggle-grid { display: grid; gap: 0; }
+.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 0; border-bottom: 1px solid var(--border); margin: 0; cursor: pointer; }
+.toggle-row:last-child { border: 0; }
+.toggle-row strong { font-size: 13.5px; color: var(--text); font-weight: 600; }
+.toggle-row small { max-width: 560px; }
+/* switch-style checkbox */
+.toggle-row input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; flex-shrink: 0;
+  width: 38px; height: 22px; border-radius: 999px; margin: 0; padding: 0;
+  background: var(--surface-3); border: 1px solid var(--border-strong);
+  position: relative; cursor: pointer; transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.toggle-row input[type="checkbox"]::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--text-muted); transition: transform var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+.toggle-row input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+.toggle-row input[type="checkbox"]:checked::after { transform: translateX(16px); background: var(--accent-fg); }
+.toggle-row input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
+
+.privacy-status { color: var(--success); font-size: 12.5px; margin: 16px 0 0; }
+
+.activity-log { max-height: 330px; overflow: auto; scrollbar-width: thin; }
+.activity-log > div { border-bottom: 1px solid var(--border); padding: 10px 0; }
+.activity-log time { color: var(--text-subtle); font-size: 11.5px; margin-right: 10px; }
+.activity-log p { font-size: 12.5px; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin: 6px 0; }
+
+.approval-toast { position: fixed; right: 24px; bottom: 24px; width: min(460px, calc(100vw - 48px)); z-index: 50; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius-lg); padding: 20px; box-shadow: 0 0 0 4px var(--accent-soft), 0 20px 60px var(--shadow); animation: pop-in var(--t) var(--ease); }
+.approval-toast h3 { margin: 8px 0; }
+.approval-toast pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-toast p { font-size: 12.5px; }

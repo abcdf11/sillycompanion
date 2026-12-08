@@ -1,302 +1,341 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { sidecar } from '../lib/sidecar';
 import { useApp } from '../lib/store';
-import { ST_COLOR_FIELDS, colorToHex } from '../lib/themeRuntime';
+import { ST_COLOR_FIELDS, colorToHex, parseColorToRgba, resolveThemeAppearance, themePreviewStyle } from '../lib/themeRuntime';
 import type { Settings, ThemeItem } from '../protocol';
+import { Icon } from './Icons';
 
-function asNumber(val: unknown, fallback: number): number {
-  const n = typeof val === 'number' ? val : Number(val);
-  return Number.isFinite(n) ? n : fallback;
+const DEFAULT_THEME_ID = 'builtin-default';
+const TEXT_COLORS = ST_COLOR_FIELDS.slice(0, 4);
+const SURFACE_COLORS = ST_COLOR_FIELDS.slice(4);
+const RANGES = [
+  { key: 'chat_width', label: 'Chat width', unit: '%', min: 25, max: 100, step: 1, fallback: 65 },
+  { key: 'font_scale', label: 'Font scale', unit: '×', min: 0.5, max: 1.5, step: 0.01, fallback: 1 },
+  { key: 'blur_strength', label: 'Panel blur', unit: 'px', min: 0, max: 30, step: 1, fallback: 0 },
+  { key: 'shadow_width', label: 'Text shadow width', unit: 'px', min: 0, max: 5, step: 1, fallback: 0 },
+] as const;
+
+type ThemeData = ThemeItem['data'];
+type Range = (typeof RANGES)[number];
+type ColorField = (typeof ST_COLOR_FIELDS)[number];
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function ThemeRange({ field, value, max, disabled, onChange }: {
+  field: Range; value: number; max: number; disabled: boolean; onChange: (value: number) => void;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  return <div className="theme-range">
+    <label htmlFor={id}>{field.label}</label>
+    <div className="theme-range-controls">
+      <input id={id} type="range" min={field.min} max={max} step={field.step} value={value} disabled={disabled}
+        onChange={event => onChange(event.currentTarget.valueAsNumber)}
+      />
+      <div className="theme-range-number">
+        <input type="number" min={field.min} max={max} step={field.step} value={draft ?? value} disabled={disabled}
+          aria-label={field.label + ' value'}
+          onChange={event => {
+            const next = event.currentTarget.valueAsNumber;
+            setDraft(event.currentTarget.value);
+            if (next >= field.min && next <= max) onChange(next);
+          }}
+          onBlur={event => {
+            const next = event.currentTarget.valueAsNumber;
+            if (Number.isFinite(next)) onChange(Math.max(field.min, Math.min(max, next)));
+            setDraft(null);
+          }}
+        />
+        <span aria-hidden="true">{field.unit}</span>
+      </div>
+    </div>
+  </div>;
+}
+
+function ThemeColor({ field, value, onChange }: { field: ColorField; value: string; onChange: (value: string) => void }) {
+  const id = useId();
+  const rgba = parseColorToRgba(value);
+  return <div className="theme-color-entry">
+    <label htmlFor={id}>{field.label}</label>
+    <div className="theme-color-controls">
+      <input type="color" aria-label={field.label + ' picker'} value={colorToHex(rgba ? value : field.fallback)}
+        onChange={event => {
+          const hex = event.currentTarget.value;
+          const rgb = parseColorToRgba(hex);
+          const alpha = rgba?.[3] ?? 1;
+          onChange(rgb && alpha < 1 ? 'rgba(' + rgb.slice(0, 3).join(', ') + ', ' + Number(alpha.toFixed(3)) + ')' : hex);
+        }}
+      />
+      <input id={id} value={value} maxLength={96} spellCheck={false} aria-invalid={!rgba}
+        aria-describedby={rgba ? undefined : id + '-error'}
+        onChange={event => onChange(event.currentTarget.value)}
+      />
+    </div>
+    {!rgba && <small className="theme-field-error" id={id + '-error'}>Enter a valid CSS color.</small>}
+  </div>;
+}
+
+function ThemePreview({ data, isDefault }: { data: ThemeData; isDefault: boolean }) {
+  const appearance = resolveThemeAppearance(data);
+  return <aside className="theme-preview-wrap" aria-labelledby="appearance-preview">
+    <div className="theme-preview-caption">
+      <h2 id="appearance-preview">Live preview</h2>
+      <span>{appearance.chatWidth}% chat width</span>
+    </div>
+    <div
+      className="theme-preview"
+      data-st-theme={isDefault ? undefined : 'preview'}
+      data-chat-display={appearance.chatDisplay}
+      data-avatar-style={appearance.avatarStyle}
+      style={themePreviewStyle(appearance)}
+    >
+      <div className="theme-preview-header">
+        <span className="theme-preview-avatar"><Icon name="sparkles" size="sm"/></span>
+        <strong>Sample conversation</strong>
+      </div>
+      <div className="theme-preview-messages">
+        <div className="theme-preview-message assistant">
+          <span className="theme-preview-avatar"><Icon name="bot" size="sm"/></span>
+          <div className="theme-preview-copy">
+            <strong>Companion</strong>
+            <p><em>She opens the map.</em> <span className="theme-preview-quote">“Where to?”</span></p>
+          </div>
+        </div>
+        <div className="theme-preview-message user">
+          <span className="theme-preview-avatar"><Icon name="users" size="sm"/></span>
+          <div className="theme-preview-copy">
+            <strong>You</strong>
+            <p>Let’s follow the river.</p>
+          </div>
+        </div>
+        <div className="theme-preview-message assistant">
+          <span className="theme-preview-avatar"><Icon name="bot" size="sm"/></span>
+          <div className="theme-preview-copy">
+            <strong>Companion</strong>
+            <p>Then we’ll meet at <u>the old bridge</u>.</p>
+          </div>
+        </div>
+      </div>
+      <div className="theme-preview-composer" aria-hidden="true">
+        <span>Write a message…</span>
+        <span className="theme-preview-send"><Icon name="send" size="sm"/></span>
+      </div>
+      <div className="theme-preview-swatches" aria-hidden="true">
+        <span/><span/><span/><span/><span/><span/>
+      </div>
+    </div>
+  </aside>;
 }
 
 export function ThemePanel({ settings, ready }: { settings: Settings; ready: boolean }) {
-  const themes = useApp(s => s.snapshot?.workbench?.themes) ?? [];
-  const setError = useApp(s => s.setError);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const themes = useApp(state => state.snapshot?.workbench?.themes) ?? [];
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [drafts, setDrafts] = useState<Record<string, ThemeData>>({});
+  const [action, setAction] = useState<'copy' | 'delete' | null>(null);
+  const [copyName, setCopyName] = useState('');
+  const [importError, setImportError] = useState('');
+  const activeTheme = themes.find(item => item.id === settings.active_theme_id) ?? themes[0];
+  const activeId = activeTheme?.id ?? DEFAULT_THEME_ID;
+  const draft = drafts[activeId];
+  const data = draft ?? activeTheme?.data ?? {};
+  const invalidColor = ST_COLOR_FIELDS.some(field => !parseColorToRgba(String(data[field.key] ?? field.fallback)));
+  const canEdit = ready && !!activeTheme;
 
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftName, setDraftName] = useState('');
-  const [draftData, setDraftData] = useState<Record<string, unknown> | null>(null);
-
-  const activeId = settings.active_theme_id || 'builtin-default';
-  const customCssEnabled = settings.theme_custom_css_enabled ?? true;
-
-  function openEditor(item: ThemeItem) {
-    setEditingId(item.builtin ? null : item.id);
-    setDraftName(item.builtin ? `${item.name} Custom` : item.name);
-    setDraftData({ ...(item.data ?? {}) });
+  function changeField(key: string, value: unknown) {
+    setDrafts(previous => ({ ...previous, [activeId]: { ...(previous[activeId] ?? activeTheme?.data), [key]: value } }));
   }
 
-  function setDraftField(key: string, val: unknown) {
-    setDraftData(prev => ({ ...(prev ?? {}), [key]: val }));
-  }
-
-  async function importThemeFile(file: File) {
-    const raw = await file.text();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new Error('Selected file is not valid JSON.');
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('SillyTavern theme JSON must be an object.');
-    }
-    sidecar.send('theme.import', {
-      theme: parsed as Record<string, unknown>,
-      filename: file.name,
+  function clearDraft() {
+    setDrafts(previous => {
+      const next = { ...previous };
+      delete next[activeId];
+      return next;
     });
   }
 
-  return (
-    <fieldset>
-      <legend>Appearance &amp; SillyTavern Themes (.json)</legend>
-      <p className="muted">
-        Import standard SillyTavern theme <code>.json</code> files directly (colors, chat display styles, avatar shapes, scale, blur, shadows, and sanitized <code>custom_css</code>).
-      </p>
+  function saveTheme(name: string, themeId: string | null) {
+    if (!canEdit || invalidColor || !name.trim()) return;
+    if (sidecar.send('theme.save', { theme_id: themeId, name: name.trim(), data })) {
+      clearDraft();
+      setAction(null);
+    }
+  }
 
-      <div className="toolbar" style={{ flexWrap: 'wrap', marginBottom: 14 }}>
-        <button type="button" className="primary" disabled={!ready} onClick={() => fileRef.current?.click()}>
-          + Import ST Theme (.json)
-        </button>
-        <input
-          ref={fileRef}
-          type="file"
-          accept=".json,application/json"
-          hidden
-          onChange={e => {
-            const f = e.target.files?.[0];
-            if (f) void importThemeFile(f).catch(err => setError(String(err)));
-            e.currentTarget.value = '';
-          }}
-        />
-        <button type="button" disabled={!ready} onClick={() => sidecar.send('theme.export', { theme_id: activeId })}>
-          Export Active (.json)
-        </button>
-        <button
-          type="button"
-          disabled={!ready || activeId === 'builtin-default'}
-          onClick={() => sidecar.send('theme.reset', {})}
-        >
-          Reset to Default
-        </button>
-        <label className="checkbox-label" style={{ marginBottom: 0, marginLeft: 'auto' }}>
-          <input
-            type="checkbox"
-            disabled={!ready}
-            checked={customCssEnabled}
-            onChange={e => sidecar.send('settings.update', { patch: { theme_custom_css_enabled: e.target.checked } })}
-          />
-          Run theme Custom CSS (sanitized)
-        </label>
-      </div>
+  async function importTheme(file: File) {
+    setImportError('');
+    try {
+      const value: unknown = JSON.parse(await file.text());
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        setImportError('Choose a JSON file containing a SillyTavern theme object.');
+        return;
+      }
+      sidecar.send('theme.import', { theme: value as Record<string, unknown>, filename: file.name });
+      setAction(null);
+    } catch {
+      setImportError('This file could not be read as JSON.');
+    }
+  }
 
-      <div className="theme-grid">
-        {themes.map(item => {
-          const isActive = item.id === activeId;
-          const d = item.data ?? {};
-          const swatches = [
-            String(d.chat_tint_color || '#10121b'),
-            String(d.blur_tint_color || '#151823'),
-            String(d.main_text_color || '#e6e7ee'),
-            String(d.quote_text_color || '#eef0fa'),
-          ];
-          return (
-            <div key={item.id} className={`theme-card ${isActive ? 'active' : ''}`}>
-              <div className="theme-swatches" aria-hidden="true">
-                {swatches.map((color, idx) => (
-                  <span key={idx} style={{ background: color }} />
-                ))}
-              </div>
-              <div className="theme-card-head">
-                <strong>{item.name}</strong>
-                <span className="eyebrow">{isActive ? 'ACTIVE' : item.builtin ? 'BUILT-IN' : 'IMPORTED'}</span>
-              </div>
-              <div className="toolbar" style={{ flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  disabled={!ready || isActive}
-                  onClick={() => sidecar.send('theme.apply', { theme_id: item.id })}
-                >
-                  {isActive ? 'Applied' : 'Apply'}
-                </button>
-                <button type="button" disabled={!ready} onClick={() => openEditor(item)}>
-                  Customize
-                </button>
-                <button type="button" disabled={!ready} onClick={() => sidecar.send('theme.export', { theme_id: item.id })}>
-                  Export
-                </button>
-                {!item.builtin && (
-                  <button type="button" disabled={!ready} onClick={() => sidecar.send('theme.delete', { theme_id: item.id })}>
-                    Delete
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+  const colorText = (field: ColorField) => String(data[field.key] ?? field.fallback);
+  const renderColors = (fields: readonly ColorField[]) => fields.map(field => (
+    <ThemeColor key={field.key} field={field} value={colorText(field)} onChange={value => changeField(field.key, value)}/>
+  ));
 
-      {draftData && (
-        <div className="subcard" style={{ marginTop: 16 }}>
-          <div className="subcard-head">
-            <strong>{editingId ? 'Edit Saved Theme' : 'Save Customized Theme'}</strong>
-            <div className="toolbar">
-              <button
-                type="button"
-                className="primary"
-                disabled={!ready || !draftName.trim()}
-                onClick={() => {
-                  sidecar.send('theme.save', {
-                    theme_id: editingId,
-                    name: draftName.trim(),
-                    data: draftData,
-                  });
-                  setDraftData(null);
-                  setEditingId(null);
-                }}
-              >
-                Save &amp; Apply Theme
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftData(null);
-                  setEditingId(null);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-
-          <label>
-            Theme name
-            <input value={draftName} maxLength={120} onChange={e => setDraftName(e.target.value)} />
-          </label>
-
-          <div className="theme-color-grid">
-            {ST_COLOR_FIELDS.map(field => {
-              const rawColor = String(draftData[field.key] ?? field.fallback);
-              return (
-                <div key={field.key} className="theme-color-row">
-                  <span>{field.label}</span>
-                  <div className="inline-row" style={{ marginBottom: 0 }}>
-                    <input
-                      type="color"
-                      aria-label={`${field.label} picker`}
-                      value={colorToHex(rawColor)}
-                      onChange={e => setDraftField(field.key, e.target.value)}
-                      style={{ width: 42, padding: 2, height: 36 }}
-                    />
-                    <input
-                      aria-label={field.label}
-                      value={rawColor}
-                      onChange={e => setDraftField(field.key, e.target.value)}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="form-grid sampling" style={{ marginTop: 14 }}>
-            <label>
-              Chat style
-              <select
-                value={asNumber(draftData.chat_display, 0)}
-                onChange={e => setDraftField('chat_display', Number(e.target.value))}
-              >
-                <option value={0}>Default (List)</option>
-                <option value={1}>Bubbles</option>
-                <option value={2}>Document</option>
-              </select>
-            </label>
-            <label>
-              Avatar shape
-              <select
-                value={asNumber(draftData.avatar_style, 3)}
-                onChange={e => setDraftField('avatar_style', Number(e.target.value))}
-              >
-                <option value={0}>Round (Circle)</option>
-                <option value={1}>Rectangular</option>
-                <option value={2}>Square</option>
-                <option value={3}>Rounded</option>
-              </select>
-            </label>
-            <label>
-              Chat width (vw)
-              <input
-                type="number"
-                min={25}
-                max={100}
-                value={asNumber(draftData.chat_width, 62)}
-                onChange={e => setDraftField('chat_width', Number(e.target.value))}
-              />
-            </label>
-            <label>
-              Font scale
-              <input
-                type="number"
-                min={0.5}
-                max={2}
-                step={0.05}
-                value={asNumber(draftData.font_scale, 1)}
-                onChange={e => setDraftField('font_scale', Number(e.target.value))}
-              />
-            </label>
-            <label>
-              Blur strength (px)
-              <input
-                type="number"
-                min={0}
-                max={50}
-                value={asNumber(draftData.blur_strength, 10)}
-                onChange={e => setDraftField('blur_strength', Number(e.target.value))}
-              />
-            </label>
-            <label>
-              Shadow width (px)
-              <input
-                type="number"
-                min={0}
-                max={20}
-                value={asNumber(draftData.shadow_width, 1)}
-                onChange={e => setDraftField('shadow_width', Number(e.target.value))}
-              />
-            </label>
-          </div>
-
-          <div className="toolbar" style={{ flexWrap: 'wrap', gap: 18, marginBottom: 12 }}>
-            <label className="checkbox-label" style={{ marginBottom: 0 }}>
-              <input
-                type="checkbox"
-                checked={Boolean(draftData.noShadows)}
-                onChange={e => setDraftField('noShadows', e.target.checked)}
-              />
-              Disable text shadows (noShadows)
-            </label>
-            <label className="checkbox-label" style={{ marginBottom: 0 }}>
-              <input
-                type="checkbox"
-                checked={Boolean(draftData.fast_ui_mode)}
-                onChange={e => setDraftField('fast_ui_mode', e.target.checked)}
-              />
-              Fast UI / No Blur
-            </label>
-          </div>
-
-          <label style={{ marginBottom: 0 }}>
-            Custom CSS (SillyTavern selectors &amp; <code>--SmartTheme*</code> supported; remote imports &amp; URLs blocked)
-            <textarea
-              rows={6}
-              value={String(draftData.custom_css ?? '')}
-              onChange={e => setDraftField('custom_css', e.target.value)}
-              placeholder={'/* Example: */\n.mes[is_user="false"] .mes_block { border-left: 3px solid var(--SmartThemeQuoteColor); }'}
-            />
-          </label>
+  return <section className="settings-content theme-page" aria-label="Appearance">
+    <div className="theme-page-inner">
+      <div className="theme-preset-bar">
+        <div className="theme-preset-select">
+          <label htmlFor="appearance-theme">Theme preset</label>
+          <select id="appearance-theme" value={activeId} disabled={!canEdit}
+            onChange={event => {
+              setAction(null);
+              sidecar.send('theme.apply', { theme_id: event.currentTarget.value });
+            }}
+          >
+            <optgroup label="Built-in presets">
+              {themes.filter(item => item.builtin).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </optgroup>
+            {themes.some(item => !item.builtin) && <optgroup label="Saved presets">
+              {themes.filter(item => !item.builtin).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </optgroup>}
+          </select>
         </div>
-      )}
-    </fieldset>
-  );
+        <div className="theme-file-actions">
+          <button type="button" disabled={!ready} onClick={() => fileInput.current?.click()}>
+            <Icon name="upload" size="sm"/>Import JSON
+          </button>
+          <input ref={fileInput} type="file" accept=".json,application/json" aria-label="Import SillyTavern theme" hidden
+            onChange={event => {
+              const file = event.currentTarget.files?.[0];
+              if (file) void importTheme(file);
+              event.currentTarget.value = '';
+            }}
+          />
+          <button type="button" disabled={!canEdit} onClick={() => sidecar.send('theme.export', { theme_id: activeId })}>
+            <Icon name="download" size="sm"/>Export JSON
+          </button>
+        </div>
+      </div>
+      {importError && <p className="theme-field-error theme-import-error" role="alert">{importError}</p>}
+      {activeTheme && <div className="theme-workspace">
+        <ThemePreview data={data} isDefault={activeId === DEFAULT_THEME_ID && !draft}/>
+        <div className="theme-editor">
+          <div className="theme-editor-actions">
+            <div className="theme-editor-state">
+              <h2>Customize preset</h2>
+              <span role="status" aria-atomic="true">{draft ? 'Unsaved preview' : 'Applied to Studio'}</span>
+            </div>
+            <div className="theme-action-row">
+              {draft && <button type="button" onClick={clearDraft}>Discard edits</button>}
+              {!activeTheme.builtin && <button type="button" className="primary" disabled={!canEdit || !draft || invalidColor}
+                onClick={() => saveTheme(activeTheme.name, activeId)}
+              >Save changes</button>}
+              <button type="button" className={activeTheme.builtin ? 'primary' : undefined} disabled={!canEdit}
+                onClick={() => {
+                  setCopyName(activeTheme.name + ' Copy');
+                  setAction('copy');
+                }}
+              >Save as new</button>
+            </div>
+          </div>
+          {action === 'copy' && <form className="theme-inline-action" onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            saveTheme(copyName, null);
+          }}>
+            <label>New preset name<input autoFocus required value={copyName} maxLength={120} onChange={event => setCopyName(event.target.value)}/></label>
+            <div className="theme-action-row">
+              <button className="primary" disabled={!canEdit || invalidColor || !copyName.trim()}>Save &amp; apply</button>
+              <button type="button" onClick={() => setAction(null)}>Cancel</button>
+            </div>
+          </form>}
+
+          <fieldset className="theme-fieldset">
+            <legend>Chat layout</legend>
+            <div className="theme-select-grid">
+              <label>Chat style
+                <select value={numberOr(data.chat_display, 1)} onChange={event => changeField('chat_display', Number(event.target.value))}>
+                  <option value={0}>Flat</option><option value={1}>Bubbles</option><option value={2}>Document</option>
+                </select>
+              </label>
+              <label>Avatar shape
+                <select value={numberOr(data.avatar_style, 3)} onChange={event => changeField('avatar_style', Number(event.target.value))}>
+                  <option value={0}>Circle</option><option value={2}>Square</option><option value={3}>Rounded</option><option value={1}>Rectangle</option>
+                </select>
+              </label>
+            </div>
+            <div className="theme-range-grid">
+              {RANGES.slice(0, 2).map(field => <ThemeRange key={activeId + field.key} field={field}
+                value={numberOr(data[field.key], field.fallback)}
+                max={Math.max(field.max, numberOr(activeTheme.data[field.key], field.fallback))}
+                disabled={false}
+                onChange={value => changeField(field.key, value)}
+              />)}
+            </div>
+          </fieldset>
+
+          <details className="theme-disclosure" open>
+            <summary>Theme colors</summary>
+            <div className="theme-disclosure-body">
+              <p className="theme-hint">Choose a color or enter a CSS value. Changing a swatch keeps its opacity.</p>
+              <h3>Text</h3>
+              <div className="theme-color-grid">{renderColors(TEXT_COLORS)}</div>
+              <h3>Surfaces and effects</h3>
+              <div className="theme-color-grid">{renderColors(SURFACE_COLORS)}</div>
+            </div>
+          </details>
+
+          <details className="theme-disclosure">
+            <summary>Effects and custom CSS</summary>
+            <div className="theme-disclosure-body">
+              <div className="theme-range-grid">
+                {RANGES.slice(2).map(field => <ThemeRange key={activeId + field.key} field={field}
+                  value={numberOr(data[field.key], field.fallback)}
+                  max={Math.max(field.max, numberOr(activeTheme.data[field.key], field.fallback))}
+                  disabled={Boolean(field.key === 'blur_strength' ? data.fast_ui_mode : data.noShadows)}
+                  onChange={value => changeField(field.key, value)}
+                />)}
+              </div>
+              <div className="theme-effect-toggles">
+                <label className="checkbox-label"><input type="checkbox" checked={Boolean(data.fast_ui_mode)} onChange={event => changeField('fast_ui_mode', event.target.checked)}/>Disable panel blur</label>
+                <label className="checkbox-label"><input type="checkbox" checked={Boolean(data.noShadows)} onChange={event => changeField('noShadows', event.target.checked)}/>Disable text shadows</label>
+              </div>
+              <label>Custom CSS
+                <textarea rows={6} spellCheck={false} value={String(data.custom_css ?? '')}
+                  aria-describedby="theme-css-help"
+                  onChange={event => changeField('custom_css', event.target.value)}
+                />
+              </label>
+              <p id="theme-css-help" className="theme-hint">Saved CSS applies to Studio. The preview shows the color, layout, and effect controls above.</p>
+              <label className="checkbox-label">
+                <input type="checkbox" disabled={!ready} checked={settings.theme_custom_css_enabled}
+                  onChange={event => sidecar.send('settings.update', { patch: { theme_custom_css_enabled: event.target.checked } })}
+                />Apply saved custom CSS
+              </label>
+            </div>
+          </details>
+
+          <div className="theme-preset-footer">
+            <button type="button" disabled={!ready || activeId === DEFAULT_THEME_ID}
+              onClick={() => { setAction(null); sidecar.send('theme.reset', {}); }}>Use default theme</button>
+            {!activeTheme.builtin && <button className="theme-delete" type="button" disabled={!canEdit}
+              onClick={() => setAction('delete')}>Delete preset</button>}
+          </div>
+          {action === 'delete' && !activeTheme.builtin && <div className="theme-inline-action">
+            <p>Delete {activeTheme.name}?</p>
+            <div className="theme-action-row">
+              <button type="button" onClick={() => setAction(null)}>Cancel</button>
+              <button type="button" className="theme-delete" disabled={!canEdit} onClick={() => {
+                if (sidecar.send('theme.delete', { theme_id: activeId })) {
+                  clearDraft();
+                  setAction(null);
+                }
+              }}>Delete saved preset</button>
+            </div>
+          </div>}
+        </div>
+      </div>}
+    </div>
+  </section>;
 }

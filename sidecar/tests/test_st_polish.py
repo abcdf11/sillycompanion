@@ -130,6 +130,9 @@ def test_preset_library_crud_and_secret_exclusion(tmp_path: Path) -> None:
                 pid = presets[0]["id"]
                 assert presets[0]["data"]["temperature"] == 0.42
                 assert "api_key" not in presets[0]["data"]
+                # saving also marks the preset active and broadcasts the settings
+                saved_settings = _until(ws, "settings.changed")[-1]["payload"]["settings"]
+                assert saved_settings["active_preset_id"] == pid
 
                 # Change settings, then apply saved preset
                 _send(ws, "settings.update", {"patch": {"temperature": 1.3}})

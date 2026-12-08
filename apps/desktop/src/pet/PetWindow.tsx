@@ -10,11 +10,13 @@ export function PetWindow() {
   const state = useApp();
   const [reply, setReply] = useState('');
   const [showReply, setShowReply] = useState(false);
+  const [showCallMenu, setShowCallMenu] = useState(false);
   const [patted, setPatted] = useState(false);
   const [bubbleVisible, setBubbleVisible] = useState(true);
   const motion = useRef<AvatarMotion>({ x: 0, y: 0, walking: false, amplitude: 0, perched: false, surface: 'floor' });
   const [perched, setPerched] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const callMenuRef = useRef<HTMLDivElement>(null);
   const mask = useRef<AlphaMask | undefined>(undefined);
   const down = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
   const last = state.snapshot?.active_chat?.messages.filter(m => m.role === 'assistant').at(-1);
@@ -113,7 +115,30 @@ export function PetWindow() {
     window.addEventListener('resize', publish);
     publish();
     return () => { observer.disconnect(); window.removeEventListener('resize', publish); };
-  }, [publish, showReply, last?.text, connected, state.error, bubbleVisible, companion?.subtitle, pendingApprovalCount, !!state.snapshot]);
+  }, [publish, showReply, showCallMenu, inCall, last?.text, connected, state.error, bubbleVisible, companion?.subtitle, pendingApprovalCount, !!state.snapshot]);
+  useEffect(() => {
+    if (inCall) {
+      setShowCallMenu(false);
+      return;
+    }
+    if (!showCallMenu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!callMenuRef.current?.contains(event.target as Node)) {
+        setShowCallMenu(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowCallMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showCallMenu, inCall]);
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -168,6 +193,13 @@ export function PetWindow() {
           >
             Allow once
           </button>
+          {agentApproval && (
+            <button
+              onClick={() => sidecar.send('agent.approval_decide', { call_id: agentApproval.call_id, allow: true, grant_scope_sec: 600 })}
+            >
+              Allow task (10m)
+            </button>
+          )}
           <button
             onClick={() => sidecar.send(agentApproval ? 'agent.approval_decide' : 'approval.decide', { call_id: agentApproval ? agentApproval.call_id : companionApproval!.id, allow: false })}
           >
@@ -224,7 +256,52 @@ export function PetWindow() {
       <button aria-label="Toggle spoken replies" aria-pressed={settings?.voice_enabled} disabled={!connected} onClick={() => sidecar.send('settings.update', { patch: { voice_enabled: !settings?.voice_enabled } })}>{settings?.voice_enabled ? '♫' : '♪'} Voice</button>
       <button aria-label="Toggle blindfold" aria-pressed={settings?.pet_blindfold} disabled={!connected} onClick={() => sidecar.send('settings.update', { patch: { pet_blindfold: !settings?.pet_blindfold } })}>◉ Eyes</button>
       <button disabled={!connected} aria-pressed={!!companion?.mic} aria-label={companion?.mic ? 'Stop recording and send' : 'Click to talk'} onClick={() => sidecar.send('companion.control', { action: companion?.live ? (companion.mic ? 'ptt_stop' : 'ptt_start') : (companion?.mic ? 'mic_stop' : 'mic_start'), chat_id: chat?.id })}>{companion?.mic ? '● Stop' : '○ Mic'}</button>
-      <button disabled={!connected || (!inCall && (!chat || !settings || !canStartLive(settings)))} aria-pressed={inCall} aria-label={inCall ? 'End voice call' : 'Start selected voice call'} onClick={() => sidecar.send('companion.control', { action: inCall ? 'stop_live' : 'start_live', chat_id: chat?.id })}>{inCall ? '■ End call' : '◉ Call'}</button>
+      <div className="pet-call-wrap" ref={callMenuRef}>
+        <button
+          type="button"
+          disabled={!connected}
+          aria-pressed={inCall || showCallMenu}
+          aria-haspopup="menu"
+          aria-expanded={showCallMenu && !inCall}
+          aria-label={inCall ? 'End voice call' : 'Choose call type'}
+          onClick={() => {
+            if (inCall) {
+              setShowCallMenu(false);
+              sidecar.send('companion.control', { action: 'stop_live', chat_id: chat?.id });
+            } else {
+              setShowCallMenu(open => !open);
+            }
+          }}
+        >
+          {inCall ? '■ End call' : (showCallMenu ? '◉ Call ▴' : '◉ Call ▾')}
+        </button>
+        {showCallMenu && !inCall && (
+          <div className="pet-call-dropdown" data-hit role="menu" aria-label="Call options">
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!connected || !chat || !settings || !canStartLive(settings)}
+              onClick={() => {
+                setShowCallMenu(false);
+                sidecar.send('companion.control', { action: 'start_live', chat_id: chat?.id });
+              }}
+            >
+              Start Live
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!connected || !settings?.gemini_api_key}
+              onClick={() => {
+                setShowCallMenu(false);
+                sidecar.send('companion.control', { action: 'start_live_full', chat_id: chat?.id });
+              }}
+            >
+              Start Live + Screen + Audio + OpenClaw
+            </button>
+          </div>
+        )}
+      </div>
     </div>
     {showReply ? <form className="pet-reply" data-hit onSubmit={event => { event.preventDefault(); if (reply.trim() && !busy && sidecar.send('chat.send', { chat_id: chat?.id, text: reply.trim() })) setReply(''); }}>
       <label className="sr-only" htmlFor="pet-message">Quick reply</label><input id="pet-message" maxLength={20000} value={reply} onChange={event => setReply(event.target.value)} placeholder="Say something…" autoComplete="off"/>

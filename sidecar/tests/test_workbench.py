@@ -287,13 +287,24 @@ def test_extensions_image_gen_and_translate_redaction(tmp_path: Path) -> None:
                 raise RuntimeError("boom with sk-secret-key-999")
 
         with patch("phoebe_sidecar.workbench.extensions._opener", return_value=_ErrOpener()):
+            # Without the free fallback the provider error surfaces, redacted.
             with pytest.raises(RuntimeError) as exc_info:
                 await generate_image(
+                    "sunset",
+                    {"image_provider": "openai", "image_api_key": "sk-secret-key-999", "image_fallback_free": False},
+                    tmp_path,
+                )
+            assert "sk-secret-key-999" not in str(exc_info.value)
+
+            # With the fallback (default) the reason is redacted too; never call the real service.
+            with patch("phoebe_sidecar.workbench.extensions._call_pollinations", return_value=fake_png):
+                img = await generate_image(
                     "sunset",
                     {"image_provider": "openai", "image_api_key": "sk-secret-key-999"},
                     tmp_path,
                 )
-            assert "sk-secret-key-999" not in str(exc_info.value)
+            assert img["fallback_used"] is True and img["provider"] == "pollinations"
+            assert "sk-secret-key-999" not in img["fallback_reason"]
 
     asyncio.run(_run())
 

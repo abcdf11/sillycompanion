@@ -64,7 +64,7 @@ def test_openclaw_timeout_and_token_redaction(tmp_path):
 
     oc_preview = request_preview(LlmSettings(model="openai/openclaw/default"), [{"role": "user", "content": "hi"}])
     normal_preview = request_preview(LlmSettings(model="ollama/llama3.1"), [{"role": "user", "content": "hi"}])
-    assert oc_preview["timeout"] == 300
+    assert oc_preview["timeout"] == 900  # default openclaw_timeout_sec
     assert normal_preview["timeout"] == 90
 
 
@@ -183,6 +183,16 @@ def test_ws_agent_slash_command_delegates_to_openclaw(tmp_path):
         server.server_close()
 
 
+def _isolate_openclaw_token_files(tmp_path, monkeypatch) -> None:
+    """Hide real `.openclaw_token` files (workspace root, cwd) from discovery in tests."""
+    import phoebe_sidecar.agent.openclaw as openclaw_mod
+
+    fake_pkg = tmp_path / "ws" / "studio" / "sidecar" / "phoebe_sidecar" / "agent"
+    fake_pkg.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(openclaw_mod, "__file__", str(fake_pkg / "openclaw.py"))
+    monkeypatch.chdir(tmp_path)
+
+
 def test_openclaw_autodiscovers_token_from_home_config(tmp_path, monkeypatch):
     fake_home = tmp_path / "home"
     cfg_dir = fake_home / ".openclaw-phoebe"
@@ -196,6 +206,7 @@ def test_openclaw_autodiscovers_token_from_home_config(tmp_path, monkeypatch):
     monkeypatch.delenv("PHOEBE_LEGACY_ROOT", raising=False)
     monkeypatch.delenv("OPENCLAW_TOKEN", raising=False)
     monkeypatch.delenv("OPENCLAW_GATEWAY_TOKEN", raising=False)
+    _isolate_openclaw_token_files(tmp_path, monkeypatch)
 
     store = Store(tmp_path / "phoebe.db")
     seed_default_character(store)
@@ -223,6 +234,7 @@ def test_openclaw_port_match_and_chat_brain_autofill(tmp_path, monkeypatch):
     monkeypatch.delenv("PHOEBE_LEGACY_ROOT", raising=False)
     monkeypatch.delenv("OPENCLAW_TOKEN", raising=False)
     monkeypatch.delenv("OPENCLAW_GATEWAY_TOKEN", raising=False)
+    _isolate_openclaw_token_files(tmp_path, monkeypatch)
 
     server, url, calls = _start_mock_openclaw()
     try:

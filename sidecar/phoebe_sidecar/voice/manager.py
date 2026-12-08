@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .adapters import TtsResult, synthesize_tts
+from .adapters import TtsResult, _audio_duration_and_envelope, synthesize_tts
 from .devices import resolve_audio_device
 from .visemes import sample_viseme
 
@@ -86,6 +86,39 @@ class VoiceManager:
             self._task.cancel()
         self._stop_event = asyncio.Event()
         self._task = asyncio.create_task(self._run_speak(text, settings))
+
+    def play_audio_file(self, audio_path: Path, settings: dict[str, Any], *, label: str = "") -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(self._run_play_audio(audio_path, settings, label=label))
+
+    async def _run_play_audio(self, audio_path: Path, settings: dict[str, Any], *, label: str = "") -> None:
+        loop = asyncio.get_running_loop()
+        output_device = str(settings.get("audio_output_device") or "")
+        try:
+            dur, env = await asyncio.to_thread(_audio_duration_and_envelope, audio_path)
+            if not env and dur > 0:
+                env = [0.35] * max(1, int(round(dur * 60)))
+            self._current = TtsResult(
+                audio_path=audio_path,
+                duration_sec=dur,
+                envelope=env,
+                visemes=[],
+                provider="song_cover",
+            )
+            if self._stop_event.is_set():
+                return
+            await asyncio.to_thread(self._play_file, audio_path, loop, output_device)
+        except asyncio.CancelledError:
+            self._stop_pygame()
+            raise
+        except Exception as exc:
+            if self._on_status is not None:
+                await self._on_status("voice", f"Song playback failed ({label or audio_path.name}): {exc}")
+        finally:
+            await self._set_speaking(False)
+            self._current = None
 
     async def _run_speak(self, text: str, settings: dict[str, Any]) -> None:
         result: TtsResult | None = None

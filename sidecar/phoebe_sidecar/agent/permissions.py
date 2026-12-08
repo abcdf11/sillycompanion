@@ -63,10 +63,58 @@ class PermissionBroker:
         self._pending: dict[str, tuple[ApprovalRequest, asyncio.Future[bool]]] = {}
         self._grants: dict[str, dict[str, Any]] = {}
         self._vision_grants: dict[str, dict[str, Any]] = {}
+        self._scope_grants: dict[tuple[str, str], dict[str, Any]] = {}
 
     def pending_views(self) -> list[dict[str, Any]]:
         now = time.time()
         return [req.view() for req, _ in self._pending.values() if req.expires_at > now]
+
+    def active_scope_views(self) -> list[dict[str, Any]]:
+        now = time.time()
+        expired = [k for k, v in self._scope_grants.items() if float(v.get("expires_at", 0.0)) <= now]
+        for k in expired:
+            self._scope_grants.pop(k, None)
+        return sorted(
+            (dict(v) for v in self._scope_grants.values()),
+            key=lambda item: (str(item.get("task_id", "")), str(item.get("scope", ""))),
+        )
+
+    def grant_task_scope(self, task_id: str, scope: str, ttl_sec: float = 600.0) -> dict[str, Any]:
+        clean_task = str(task_id or "").strip()
+        clean_scope = str(scope or "").strip()
+        clamped_ttl = max(10.0, min(1800.0, float(ttl_sec)))
+        grant = {
+            "task_id": clean_task,
+            "scope": clean_scope,
+            "expires_at": time.time() + clamped_ttl,
+        }
+        if clean_task and clean_scope:
+            self._scope_grants[(clean_task, clean_scope)] = grant
+            self.store.add_agent_event(
+                clean_task,
+                "scope_granted",
+                tool=clean_scope,
+                payload={"scope": clean_scope, "ttl_sec": clamped_ttl, "expires_at": grant["expires_at"]},
+            )
+        return grant
+
+    def has_scope_grant(self, task_id: str, scope: str) -> bool:
+        key = (str(task_id or "").strip(), str(scope or "").strip())
+        grant = self._scope_grants.get(key)
+        if grant is None:
+            return False
+        if time.time() > float(grant.get("expires_at", 0.0)):
+            self._scope_grants.pop(key, None)
+            return False
+        return True
+
+    def revoke_task_scopes(self, task_id: str) -> None:
+        clean_task = str(task_id or "").strip()
+        for key in [k for k in self._scope_grants if k[0] == clean_task]:
+            self._scope_grants.pop(key, None)
+
+    def revoke_all_scopes(self) -> None:
+        self._scope_grants.clear()
 
     async def _notify(self) -> None:
         if self._on_change is not None:
@@ -104,6 +152,20 @@ class PermissionBroker:
             tool=tool,
             payload={"call_id": call_id, "args_hash": args_hash, "arguments": frozen_args, "scope": scope, "risk": risk},
         )
+        if self.has_scope_grant(task_id, scope):
+            self.store.add_agent_event(
+                task_id,
+                "approval_decided",
+                tool=tool,
+                payload={"call_id": call_id, "allowed": True, "scope_grant": True, "scope": scope},
+            )
+            self._grants[call_id] = {
+                "task_id": task_id,
+                "args_hash": args_hash,
+                "expires_at": time.time() + 120.0,
+            }
+            return True, req
+
         self.store.add_agent_event(
             task_id,
             "approval_requested",
@@ -134,7 +196,7 @@ class PermissionBroker:
             }
         return allowed, req
 
-    async def decide(self, call_id: str, allow: bool) -> bool:
+    async def decide(self, call_id: str, allow: bool, grant_scope_sec: float = 0.0) -> bool:
         entry = self._pending.get(call_id)
         if entry is None:
             return False
@@ -144,11 +206,20 @@ class PermissionBroker:
                 fut.set_result(False)
             self.store.add_agent_event(req.task_id, "tool_denied", tool=req.tool, payload={"call_id": call_id, "reason": "expired"})
             return False
+        granted_scope = 0.0
+        if allow and float(grant_scope_sec or 0.0) > 0:
+            granted_scope = max(10.0, min(1800.0, float(grant_scope_sec)))
+            self.grant_task_scope(req.task_id, req.scope, ttl_sec=granted_scope)
         self.store.add_agent_event(
             req.task_id,
             "approval_decided",
             tool=req.tool,
-            payload={"call_id": call_id, "allowed": bool(allow)},
+            payload={
+                "call_id": call_id,
+                "allowed": bool(allow),
+                "grant_scope_sec": granted_scope,
+                "scope": req.scope,
+            },
         )
         if not allow:
             self.store.add_agent_event(req.task_id, "tool_denied", tool=req.tool, payload={"call_id": call_id, "reason": "denied"})
@@ -199,6 +270,7 @@ class PermissionBroker:
 
     async def cancel_all(self) -> None:
         self.revoke_all_vision()
+        self.revoke_all_scopes()
         for call_id, (req, fut) in list(self._pending.items()):
             if not fut.done():
                 fut.set_result(False)

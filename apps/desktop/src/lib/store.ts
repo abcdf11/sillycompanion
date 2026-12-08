@@ -16,9 +16,12 @@ interface AppState {
   workbenchModels: string[];
   databankHits: DataBankHit[];
   lastScriptResult: { output: string; pipe: string; steps: Array<{ command: string; result: string }> } | null;
-  lastImage: { filename: string; prompt: string; provider: string; bytes: number } | null;
+  lastImage: { filename: string; mime?: string; prompt: string; provider: string; requested_provider?: string; fallback_used?: boolean; fallback_reason?: string; bytes: number } | null;
+  imageModels: { provider: string; models: string[]; samplers: string[]; loras: string[]; error?: string | null } | null;
+  lastVisionCaption: { filename: string; caption: string; provider: string; fallback_used?: boolean; fallback_reason?: string } | null;
   translations: Record<string, { text: string; target_lang: string; provider: string }>;
   audioDevices: { inputs: AudioDevice[]; outputs: AudioDevice[]; error?: string | null } | null;
+  songCoverStatus: { reachable: boolean; url: string; gradio: boolean; endpoints: string[]; error: string | null } | null;
   setConnection: (connection: Connection, info?: SidecarInfo) => void;
   setError: (error: string | null) => void;
   clearPrompt: () => void;
@@ -33,7 +36,7 @@ function replaceMessage(chat: Chat, message: Message): Chat {
 export const useApp = create<AppState>((set) => ({
   connection: 'connecting', info: null, snapshot: null, error: null, prompt: null, emotion: 'NEUTRAL', action: { name: 'IDLE', sequence: 0 }, generating: [],
   editingCard: null, activeLorebook: null, taskEvents: null, lastMcpResult: null, lastVisionShot: null, memoryList: null, memorySearch: null,
-  workbenchModels: [], databankHits: [], lastScriptResult: null, lastImage: null, translations: {}, audioDevices: null,
+  workbenchModels: [], databankHits: [], lastScriptResult: null, lastImage: null, imageModels: null, lastVisionCaption: null, translations: {}, audioDevices: null, songCoverStatus: null,
   setConnection: (connection, info) => set(s => ({ connection, info: info ?? s.info })),
   setError: error => set({ error }), clearPrompt: () => set({ prompt: null }),
   clearEditingCard: () => set({ editingCard: null }),
@@ -56,7 +59,10 @@ export const useApp = create<AppState>((set) => ({
     if (event.type === 'databank.results') return { databankHits: event.payload.hits };
     if (event.type === 'script.result') return { lastScriptResult: event.payload };
     if (event.type === 'image.generated') return { lastImage: event.payload };
+    if (event.type === 'image.models') return { imageModels: event.payload };
+    if (event.type === 'vision.captioned') return { lastVisionCaption: event.payload };
     if (event.type === 'audio.devices') return { audioDevices: event.payload };
+    if (event.type === 'song_cover.status') return { songCoverStatus: event.payload };
     if (event.type === 'translate.result') {
       const mid = event.payload.message_id || '__manual__';
       return { translations: { ...state.translations, [mid]: { text: event.payload.text, target_lang: event.payload.target_lang, provider: event.payload.provider } } };
@@ -77,6 +83,10 @@ export const useApp = create<AppState>((set) => ({
     if (event.type === 'avatar.packs') return { snapshot: { ...snapshot, avatar_packs: event.payload.packs, cubism_core_installed: event.payload.cubism_core_installed ?? snapshot.cubism_core_installed } };
     if (event.type === 'agent.state') return { snapshot: { ...snapshot, agent: event.payload } };
     if (event.type === 'workbench.state') return { snapshot: { ...snapshot, workbench: event.payload } };
+    if (event.type === 'sing_along.state') {
+      if (!snapshot.workbench) return {};
+      return { snapshot: { ...snapshot, workbench: { ...snapshot.workbench, sing_along: event.payload } } };
+    }
     if (event.type === 'chat.opened') return { snapshot: { ...snapshot, active_character_id: event.payload.chat.character_id, active_chat: event.payload.chat }, prompt: null, emotion: event.payload.chat.messages.at(-1)?.emotion ?? 'NEUTRAL' };
     if (event.type === 'settings.changed') return { snapshot: { ...snapshot, settings: event.payload.settings } };
     if (event.type === 'character.saved') return { snapshot: { ...snapshot, characters: [...snapshot.characters.filter(c => c.id !== event.payload.character.id), event.payload.character].sort((a, b) => a.name.localeCompare(b.name)) } };

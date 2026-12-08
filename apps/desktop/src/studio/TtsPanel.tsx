@@ -264,7 +264,7 @@ export function TtsPanel({ settings, ready }: { settings: Settings; ready: boole
             {ttsModels.map(m => {
               const isSelected = settings.tts_provider === 'local' && settings.local_tts_model_id === m.id;
               return (
-                <div key={m.id} className="lorebook-item" style={{ borderColor: isSelected ? '#c1aeef' : undefined }}>
+                <div key={m.id} className="lorebook-item" style={{ borderColor: isSelected ? 'var(--accent)' : undefined }}>
                   <div style={{ flex: 1 }}>
                     <strong>{m.name}</strong>{' '}
                     <span className="emotion-label">{ENGINE_LABELS[m.engine] ?? m.engine}</span>{' '}

@@ -215,6 +215,133 @@ class SidecarClient {
     const filename = pathOrName.replace(/^\/?generated\//, '').replace(/^\/+/, '');
     return info ? `http://127.0.0.1:${info.port}/generated/${encodeURIComponent(filename)}?token=${encodeURIComponent(info.token)}` : '';
   }
+  attachmentUrl(filename: string): string {
+    const info = useApp.getState().info;
+    return info ? `http://127.0.0.1:${info.port}/attachments/${encodeURIComponent(filename)}?token=${encodeURIComponent(info.token)}` : '';
+  }
+  async uploadAttachment(file: File): Promise<import('../protocol').MessageAttachment> {
+    const info = useApp.getState().info;
+    if (!info) throw new Error('SillyCompanion is disconnected. Wait for the local sidecar.');
+    const params = new URLSearchParams({ token: info.token, filename: file.name || 'image.png' });
+    const resp = await fetch(`http://127.0.0.1:${info.port}/attachments/upload?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    if (!resp.ok) {
+      let message = `Image upload failed (HTTP ${resp.status})`;
+      try {
+        const body = (await resp.json()) as { detail?: unknown };
+        if (typeof body.detail === 'string' && body.detail) message = body.detail;
+      } catch {
+        /* ignore non-JSON errors */
+      }
+      throw new Error(message);
+    }
+    const data = (await resp.json()) as { attachment: import('../protocol').MessageAttachment };
+    return data.attachment;
+  }
+  songCoverTrackUrl(filename: string): string {
+    const info = useApp.getState().info;
+    return info ? `http://127.0.0.1:${info.port}/song-covers/${encodeURIComponent(filename)}?token=${encodeURIComponent(info.token)}` : '';
+  }
+  async importSongCoverModel(
+    files: File[],
+    opts: { name?: string; engine?: string; apiUrl?: string; commandTemplate?: string; defaultPitch?: number; f0Method?: string },
+  ): Promise<string> {
+    const info = useApp.getState().info;
+    if (!info) throw new Error('SillyCompanion is disconnected. Wait for the local sidecar.');
+    if (files.length === 0) throw new Error('Select a .zip, .pth, .index, or reference .wav file.');
+    let modelId = '';
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const params = new URLSearchParams({
+        token: info.token,
+        filename: file.name,
+        name: opts.name || '',
+        engine: opts.engine || 'auto',
+      });
+      if (opts.apiUrl) params.set('api_url', opts.apiUrl);
+      if (opts.commandTemplate) params.set('command_template', opts.commandTemplate);
+      if (opts.defaultPitch !== undefined) params.set('default_pitch', String(opts.defaultPitch));
+      if (opts.f0Method) params.set('f0_method', opts.f0Method);
+      if (modelId) params.set('model_id', modelId);
+      const resp = await fetch(`http://127.0.0.1:${info.port}/song-cover/model/import?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+      if (!resp.ok) {
+        let message = `Cover model import failed (HTTP ${resp.status})`;
+        try {
+          const body = (await resp.json()) as { detail?: unknown };
+          if (typeof body.detail === 'string' && body.detail) message = body.detail;
+        } catch {
+          /* ignore non-JSON errors */
+        }
+        throw new Error(message);
+      }
+      const data = (await resp.json()) as { model?: { id?: string } };
+      if (!modelId && data.model?.id) modelId = data.model.id;
+    }
+    return modelId;
+  }
+  async generateSongCover(
+    file: File,
+    opts: { modelId: string; title?: string; pitchShift?: number; indexRate?: number; f0Method?: string; separateVocals?: boolean },
+  ): Promise<void> {
+    const info = useApp.getState().info;
+    if (!info) throw new Error('SillyCompanion is disconnected. Wait for the local sidecar.');
+    const params = new URLSearchParams({
+      token: info.token,
+      model_id: opts.modelId,
+      filename: file.name,
+      title: opts.title || '',
+      pitch_shift: String(opts.pitchShift ?? 0),
+      index_rate: String(opts.indexRate ?? 0.5),
+      f0_method: opts.f0Method || 'rmvpe',
+      separate_vocals: String(opts.separateVocals ?? true),
+    });
+    const resp = await fetch(`http://127.0.0.1:${info.port}/song-cover/generate?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    if (!resp.ok) {
+      let message = `Song cover failed (HTTP ${resp.status})`;
+      try {
+        const body = (await resp.json()) as { detail?: unknown };
+        if (typeof body.detail === 'string' && body.detail) message = body.detail;
+      } catch {
+        /* ignore non-JSON errors */
+      }
+      throw new Error(message);
+    }
+  }
+  async importSongCoverTrack(file: File, opts: { title?: string } = {}): Promise<void> {
+    const info = useApp.getState().info;
+    if (!info) throw new Error('SillyCompanion is disconnected. Wait for the local sidecar.');
+    const params = new URLSearchParams({
+      token: info.token,
+      filename: file.name,
+      title: opts.title || '',
+    });
+    const resp = await fetch(`http://127.0.0.1:${info.port}/song-cover/track/import?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    if (!resp.ok) {
+      let message = `Track import failed (HTTP ${resp.status})`;
+      try {
+        const body = (await resp.json()) as { detail?: unknown };
+        if (typeof body.detail === 'string' && body.detail) message = body.detail;
+      } catch {
+        /* ignore non-JSON errors */
+      }
+      throw new Error(message);
+    }
+  }
   async importCard(file: File) {
     if (file.size > MAX_CARD_BYTES) throw new Error('Character cards must be smaller than 24 MiB.');
     const bytes = new Uint8Array(await file.arrayBuffer());

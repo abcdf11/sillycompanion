@@ -144,6 +144,13 @@ export function GeminiLivePanel({
           </button>
           <button
             type="button"
+            disabled={!ready || !settings.gemini_api_key || inCall}
+            onClick={() => sidecar.send('companion.control', { action: 'start_gemini', chat_id: chatId })}
+          >
+            Start Live
+          </button>
+          <button
+            type="button"
             disabled={!settings.gemini_api_key}
             onClick={() => sidecar.send('settings.update', { patch: { gemini_api_key: '' } })}
           >

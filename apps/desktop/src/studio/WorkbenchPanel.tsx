@@ -11,6 +11,8 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
   const databankHits = useApp(s => s.databankHits);
   const lastScriptResult = useApp(s => s.lastScriptResult);
   const lastImage = useApp(s => s.lastImage);
+  const imageModels = useApp(s => s.imageModels);
+  const lastVisionCaption = useApp(s => s.lastVisionCaption);
   const manualTranslation = useApp(s => s.translations['__manual__']);
 
   const [subtab, setSubtab] = useState<WbTab>('presets');
@@ -50,11 +52,32 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
   const [dbQuery, setDbQuery] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Image & Translation state (secret inputs bound to local string drafts only)
+  // Image, Vision & Translation state (secret inputs bound to local string drafts only)
   const [imgPrompt, setImgPrompt] = useState('warm anime portrait at sunset, soft lighting');
   const [imgKeyDraft, setImgKeyDraft] = useState('');
   const [imgUrlDraft, setImgUrlDraft] = useState<string | null>(null);
   const [imgModelDraft, setImgModelDraft] = useState<string | null>(null);
+  const [imgNegDraft, setImgNegDraft] = useState<string | null>(null);
+  const [imgPrefixDraft, setImgPrefixDraft] = useState<string | null>(null);
+  const [imgSuffixDraft, setImgSuffixDraft] = useState<string | null>(null);
+  const [imgWidthDraft, setImgWidthDraft] = useState<number | null>(null);
+  const [imgHeightDraft, setImgHeightDraft] = useState<number | null>(null);
+  const [imgStepsDraft, setImgStepsDraft] = useState<number | null>(null);
+  const [imgCfgDraft, setImgCfgDraft] = useState<number | null>(null);
+  const [imgSamplerDraft, setImgSamplerDraft] = useState<string | null>(null);
+  const [imgSeedDraft, setImgSeedDraft] = useState<number | null>(null);
+  const [imgWorkflowDraft, setImgWorkflowDraft] = useState<string | null>(null);
+  const [imgSdArgsDraft, setImgSdArgsDraft] = useState<string | null>(null);
+  const comfyWorkflowRef = useRef<HTMLInputElement>(null);
+
+  const [visModelDraft, setVisModelDraft] = useState<string | null>(null);
+  const [visBaseDraft, setVisBaseDraft] = useState<string | null>(null);
+  const [visKeyDraft, setVisKeyDraft] = useState('');
+  const [visPromptDraft, setVisPromptDraft] = useState<string | null>(null);
+  const [visEdgeDraft, setVisEdgeDraft] = useState<number | null>(null);
+  const [visMaxImgsDraft, setVisMaxImgsDraft] = useState<number | null>(null);
+  const [visTesting, setVisTesting] = useState(false);
+  const visionTestRef = useRef<HTMLInputElement>(null);
 
   const [trSample, setTrSample] = useState('Hello! How are you feeling today?');
   const [trKeyDraft, setTrKeyDraft] = useState('');
@@ -619,7 +642,7 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
       {subtab === 'extensions' && (
         <>
           <fieldset>
-            <legend>Image Generation</legend>
+            <legend>Image Generation (Local + Free API Fallback)</legend>
             <div className="form-grid">
               <label>
                 Provider
@@ -628,34 +651,71 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
                   value={settings?.image_provider ?? 'pollinations'}
                   onChange={e =>
                     sidecar.send('settings.update', {
-                      patch: { image_provider: e.target.value as 'pollinations' | 'a1111' | 'comfyui' | 'openai' },
+                      patch: { image_provider: e.target.value as 'pollinations' | 'a1111' | 'comfyui' | 'sd_cpp' | 'openai' },
                     })
                   }
                 >
-                  <option value="pollinations">Pollinations (Zero-config free)</option>
-                  <option value="a1111">Automatic1111 / SD WebUI</option>
-                  <option value="comfyui">ComfyUI</option>
-                  <option value="openai">OpenAI Images</option>
+                  <option value="pollinations">Pollinations (Default Free API)</option>
+                  <option value="a1111">Automatic1111 / SD WebUI Forge / Kobold SD</option>
+                  <option value="comfyui">ComfyUI (Local Models &amp; Custom Workflow JSON)</option>
+                  <option value="sd_cpp">stable-diffusion.cpp (Local GGUF / Safetensors)</option>
+                  <option value="openai">OpenAI / Local OpenAI-Compatible</option>
                 </select>
               </label>
               <label>
-                Endpoint URL (A1111 / ComfyUI / OpenAI)
+                {(settings?.image_provider ?? 'pollinations') === 'sd_cpp'
+                  ? 'sd-cli / sd.exe Binary Path (or http:// URL)'
+                  : 'Endpoint URL (A1111 / ComfyUI / OpenAI)'}
                 <input
                   value={imgUrlDraft ?? settings?.image_url ?? ''}
                   onChange={e => setImgUrlDraft(e.target.value)}
-                  placeholder="http://127.0.0.1:7860"
+                  placeholder={
+                    settings?.image_provider === 'comfyui'
+                      ? 'http://127.0.0.1:8188'
+                      : settings?.image_provider === 'sd_cpp'
+                        ? 'C:\\Tools\\sd-cli.exe or http://127.0.0.1:8080'
+                        : 'http://127.0.0.1:7860'
+                  }
                 />
               </label>
               <label>
-                Model / Checkpoint
+                Model / Checkpoint (.safetensors / .gguf / ID)
                 <input
+                  list="image-models-list"
                   value={imgModelDraft ?? settings?.image_model ?? ''}
                   onChange={e => setImgModelDraft(e.target.value)}
-                  placeholder="gpt-image-1 or sd_xl.safetensors"
+                  placeholder="sd_xl.safetensors, flux1-dev.gguf, or flux"
+                />
+                <datalist id="image-models-list">
+                  {(imageModels?.models ?? []).map(m => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </label>
+              <label>
+                Sampler
+                <input
+                  list="image-samplers-list"
+                  value={imgSamplerDraft ?? settings?.image_sampler ?? ''}
+                  onChange={e => setImgSamplerDraft(e.target.value)}
+                  placeholder="euler, DPM++ 2M Karras…"
+                />
+                <datalist id="image-samplers-list">
+                  {(imageModels?.samplers ?? []).map(sp => (
+                    <option key={sp} value={sp} />
+                  ))}
+                </datalist>
+              </label>
+              <label>
+                Negative Prompt
+                <input
+                  value={imgNegDraft ?? settings?.image_negative_prompt ?? 'blurry, low quality, deformed, watermark'}
+                  onChange={e => setImgNegDraft(e.target.value)}
+                  placeholder="blurry, low quality, bad anatomy"
                 />
               </label>
               <label>
-                Image API key (optional)
+                Image API key (optional for cloud/proxy)
                 <input
                   type="password"
                   autoComplete="new-password"
@@ -664,8 +724,130 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
                   placeholder={settings?.image_api_key ? 'Key saved · enter to replace' : 'Optional'}
                 />
               </label>
+              <label>
+                Prompt Prefix (quality tags / style)
+                <input
+                  value={imgPrefixDraft ?? settings?.image_prompt_prefix ?? ''}
+                  onChange={e => setImgPrefixDraft(e.target.value)}
+                  placeholder="masterpiece, best quality"
+                />
+              </label>
+              <label>
+                Prompt Suffix (lighting / artist style)
+                <input
+                  value={imgSuffixDraft ?? settings?.image_prompt_suffix ?? ''}
+                  onChange={e => setImgSuffixDraft(e.target.value)}
+                  placeholder="soft cinematic lighting"
+                />
+              </label>
+              <label>
+                Width (px)
+                <input
+                  type="number"
+                  min={256}
+                  max={2048}
+                  step={64}
+                  value={imgWidthDraft ?? settings?.image_width ?? 768}
+                  onChange={e => setImgWidthDraft(Number(e.target.value) || 768)}
+                />
+              </label>
+              <label>
+                Height (px)
+                <input
+                  type="number"
+                  min={256}
+                  max={2048}
+                  step={64}
+                  value={imgHeightDraft ?? settings?.image_height ?? 768}
+                  onChange={e => setImgHeightDraft(Number(e.target.value) || 768)}
+                />
+              </label>
+              <label>
+                Steps
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={imgStepsDraft ?? settings?.image_steps ?? 24}
+                  onChange={e => setImgStepsDraft(Number(e.target.value) || 24)}
+                />
+              </label>
+              <label>
+                CFG Scale
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  step={0.5}
+                  value={imgCfgDraft ?? settings?.image_cfg ?? 7}
+                  onChange={e => setImgCfgDraft(Number(e.target.value) || 0)}
+                />
+              </label>
+              <label>
+                Seed (-1 = random)
+                <input
+                  type="number"
+                  min={-1}
+                  max={2147483647}
+                  value={imgSeedDraft ?? settings?.image_seed ?? -1}
+                  onChange={e => setImgSeedDraft(Number.isNaN(Number(e.target.value)) ? -1 : Number(e.target.value))}
+                />
+              </label>
             </div>
-            <div className="toolbar">
+            {(settings?.image_provider ?? 'pollinations') === 'sd_cpp' && (
+              <label>
+                Extra stable-diffusion.cpp CLI args
+                <input
+                  value={imgSdArgsDraft ?? settings?.image_sd_cpp_args ?? ''}
+                  onChange={e => setImgSdArgsDraft(e.target.value)}
+                  placeholder="--diffusion-model flux1-dev-Q4_K_S.gguf --vae ae.safetensors --clip_l clip_l.safetensors --t5xxl t5xxl.gguf"
+                />
+              </label>
+            )}
+            {(settings?.image_provider ?? 'pollinations') === 'comfyui' && (
+              <div className="subcard">
+                <div className="subcard-head">
+                  <strong>Custom ComfyUI API Workflow JSON (optional)</strong>
+                  <div className="toolbar">
+                    <button type="button" onClick={() => comfyWorkflowRef.current?.click()}>
+                      Import Workflow .json
+                    </button>
+                    <input
+                      ref={comfyWorkflowRef}
+                      type="file"
+                      accept=".json"
+                      hidden
+                      onChange={e => {
+                        const f = e.target.files?.[0];
+                        e.currentTarget.value = '';
+                        if (f) void f.text().then(txt => setImgWorkflowDraft(txt));
+                      }}
+                    />
+                  </div>
+                </div>
+                <p className="muted" style={{ marginTop: 0 }}>
+                  Paste ComfyUI <em>Save (API Format)</em> JSON with placeholders: <code>%prompt%</code>, <code>%negative_prompt%</code>, <code>%seed%</code>, <code>%steps%</code>, <code>%cfg%</code>, <code>%width%</code>, <code>%height%</code>, <code>%model%</code>.
+                </p>
+                <textarea
+                  rows={5}
+                  value={imgWorkflowDraft ?? settings?.image_comfy_workflow_json ?? ''}
+                  onChange={e => setImgWorkflowDraft(e.target.value)}
+                  placeholder="Leave blank to use the built-in CheckpointLoaderSimple -> KSampler workflow."
+                />
+              </div>
+            )}
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                disabled={!ready}
+                checked={settings?.image_fallback_free ?? true}
+                onChange={e =>
+                  sidecar.send('settings.update', { patch: { image_fallback_free: e.target.checked } })
+                }
+              />
+              <span>Auto-revert to default free Pollinations API if local backend fails or is offline</span>
+            </label>
+            <div className="toolbar" style={{ marginBottom: 10 }}>
               <button
                 type="button"
                 disabled={!ready}
@@ -673,6 +855,17 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
                   const patch: SettingsPatch = {};
                   if (imgUrlDraft !== null) patch.image_url = imgUrlDraft;
                   if (imgModelDraft !== null) patch.image_model = imgModelDraft;
+                  if (imgNegDraft !== null) patch.image_negative_prompt = imgNegDraft;
+                  if (imgPrefixDraft !== null) patch.image_prompt_prefix = imgPrefixDraft;
+                  if (imgSuffixDraft !== null) patch.image_prompt_suffix = imgSuffixDraft;
+                  if (imgWidthDraft !== null) patch.image_width = imgWidthDraft;
+                  if (imgHeightDraft !== null) patch.image_height = imgHeightDraft;
+                  if (imgStepsDraft !== null) patch.image_steps = imgStepsDraft;
+                  if (imgCfgDraft !== null) patch.image_cfg = imgCfgDraft;
+                  if (imgSamplerDraft !== null) patch.image_sampler = imgSamplerDraft;
+                  if (imgSeedDraft !== null) patch.image_seed = imgSeedDraft;
+                  if (imgWorkflowDraft !== null) patch.image_comfy_workflow_json = imgWorkflowDraft;
+                  if (imgSdArgsDraft !== null) patch.image_sd_cpp_args = imgSdArgsDraft;
                   if (imgKeyDraft) patch.image_api_key = imgKeyDraft;
                   sidecar.send('settings.update', { patch });
                   setImgKeyDraft('');
@@ -680,9 +873,41 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
               >
                 Save Image Settings
               </button>
+              <button
+                type="button"
+                disabled={!ready}
+                onClick={() =>
+                  sidecar.send('image.list_models', {
+                    provider: settings?.image_provider ?? 'pollinations',
+                    url: imgUrlDraft ?? settings?.image_url ?? '',
+                    model: imgModelDraft ?? settings?.image_model ?? '',
+                  })
+                }
+              >
+                Fetch Local Models &amp; Samplers
+              </button>
+              {(settings?.image_provider ?? 'pollinations') !== 'pollinations' && (
+                <button
+                  type="button"
+                  disabled={!ready}
+                  onClick={() =>
+                    sidecar.send('settings.update', { patch: { image_provider: 'pollinations', image_model: '' } })
+                  }
+                >
+                  Revert to Free API Now
+                </button>
+              )}
             </div>
+            {imageModels && (
+              <p className="muted">
+                {imageModels.error
+                  ? `Model lookup (${imageModels.provider}): ${imageModels.error}`
+                  : `Found ${imageModels.models.length} models, ${imageModels.samplers.length} samplers (${imageModels.provider}).`}
+                {imageModels.loras.length > 0 ? ` LoRAs: ${imageModels.loras.slice(0, 8).join(', ')}` : ''}
+              </p>
+            )}
             <label>
-              Prompt (or use <code>/imagine ...</code> in chat)
+              Prompt (or use <code>/imagine ...</code> or <code>/sd scene</code> / <code>/sd you</code> in chat)
               <input value={imgPrompt} onChange={e => setImgPrompt(e.target.value)} />
             </label>
             <div className="toolbar">
@@ -690,22 +915,172 @@ export function WorkbenchPanel({ ready, onOpenChat }: { ready: boolean; onOpenCh
                 type="button"
                 className="primary"
                 disabled={!ready || !imgPrompt.trim()}
-                onClick={() => sidecar.send('image.generate', { prompt: imgPrompt.trim(), chat_id: activeChatId || null })}
+                onClick={() => sidecar.send('image.generate', { prompt: imgPrompt.trim(), mode: 'prompt', chat_id: activeChatId || null })}
               >
                 Generate Image
+              </button>
+              <button
+                type="button"
+                disabled={!ready || !activeChatId}
+                onClick={() => sidecar.send('image.generate', { prompt: '', mode: 'scene', chat_id: activeChatId || null })}
+              >
+                Illustrate Active Chat (/sd scene)
               </button>
             </div>
             {lastImage && (
               <div style={{ marginTop: 10 }}>
                 <p className="muted">
-                  Generated via {lastImage.provider}: <code>{lastImage.filename}</code> ({lastImage.bytes} bytes)
+                  Generated via <strong>{lastImage.provider}</strong>: <code>{lastImage.filename}</code> ({lastImage.bytes} bytes)
+                  {lastImage.fallback_used ? ` — reverted from ${lastImage.requested_provider} (${lastImage.fallback_reason || 'error'})` : ''}
                 </p>
                 <img
                   src={sidecar.generatedUrl(lastImage.filename)}
                   alt={lastImage.prompt}
-                  style={{ maxWidth: 320, borderRadius: 10, border: '1px solid rgba(255,255,255,0.12)' }}
+                  className="message-image"
                 />
               </div>
+            )}
+          </fieldset>
+
+          <fieldset>
+            <legend>Vision &amp; Image Captioning (Send Images to AI)</legend>
+            <p className="muted">
+              Attach, paste (Ctrl+V), or drag images into chat. <strong>Auto</strong> sends images natively to multimodal models (LM Studio Gemma 4/Qwen-VL, Ollama, llama.cpp mmproj, Gemini, OpenAI, Claude) and automatically falls back to image captioning for text-only models.
+            </p>
+            <div className="form-grid">
+              <label>
+                Vision Mode
+                <select
+                  disabled={!ready}
+                  value={settings?.vision_mode ?? 'auto'}
+                  onChange={e =>
+                    sidecar.send('settings.update', {
+                      patch: { vision_mode: e.target.value as 'auto' | 'native' | 'caption' },
+                    })
+                  }
+                >
+                  <option value="auto">Auto (Native VLM + Caption fallback)</option>
+                  <option value="native">Native Multimodal Only (Direct VLM)</option>
+                  <option value="caption">Caption Only (Text-only LLMs / KoboldCpp / Ooba)</option>
+                </select>
+              </label>
+              <label>
+                Vision / Caption Model (optional override)
+                <input
+                  value={visModelDraft ?? settings?.vision_model ?? ''}
+                  onChange={e => setVisModelDraft(e.target.value)}
+                  placeholder="lm_studio/qwen2.5-vl-3b or ollama_chat/llama3.2-vision"
+                />
+              </label>
+              <label>
+                Vision API Base (optional)
+                <input
+                  value={visBaseDraft ?? settings?.vision_api_base ?? ''}
+                  onChange={e => setVisBaseDraft(e.target.value)}
+                  placeholder="http://127.0.0.1:1234/v1"
+                />
+              </label>
+              <label>
+                Vision API key (optional)
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={visKeyDraft}
+                  onChange={e => setVisKeyDraft(e.target.value)}
+                  placeholder={settings?.vision_api_key ? 'Key saved · enter to replace' : 'Uses main API key if blank'}
+                />
+              </label>
+              <label>
+                Max Image Edge (px)
+                <input
+                  type="number"
+                  min={256}
+                  max={2048}
+                  step={128}
+                  value={visEdgeDraft ?? settings?.vision_max_edge ?? 1024}
+                  onChange={e => setVisEdgeDraft(Number(e.target.value) || 1024)}
+                />
+              </label>
+              <label>
+                Max Recent Images Sent to VLM
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={visMaxImgsDraft ?? settings?.vision_max_images ?? 4}
+                  onChange={e => setVisMaxImgsDraft(Number(e.target.value) || 4)}
+                />
+              </label>
+            </div>
+            <label>
+              Captioning Prompt (used in Caption / fallback mode)
+              <input
+                value={visPromptDraft ?? settings?.vision_prompt ?? ''}
+                onChange={e => setVisPromptDraft(e.target.value)}
+                placeholder="Describe this image concisely and accurately..."
+              />
+            </label>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                disabled={!ready}
+                checked={settings?.vision_fallback_free ?? true}
+                onChange={e =>
+                  sidecar.send('settings.update', { patch: { vision_fallback_free: e.target.checked } })
+                }
+              />
+              <span>Revert to free Pollinations Vision API if local captioner/VLM fails or is unset</span>
+            </label>
+            <div className="toolbar">
+              <button
+                type="button"
+                disabled={!ready}
+                onClick={() => {
+                  const patch: SettingsPatch = {};
+                  if (visModelDraft !== null) patch.vision_model = visModelDraft;
+                  if (visBaseDraft !== null) patch.vision_api_base = visBaseDraft;
+                  if (visPromptDraft !== null) patch.vision_prompt = visPromptDraft;
+                  if (visEdgeDraft !== null) patch.vision_max_edge = visEdgeDraft;
+                  if (visMaxImgsDraft !== null) patch.vision_max_images = visMaxImgsDraft;
+                  if (visKeyDraft) patch.vision_api_key = visKeyDraft;
+                  sidecar.send('settings.update', { patch });
+                  setVisKeyDraft('');
+                }}
+              >
+                Save Vision Settings
+              </button>
+              <button
+                type="button"
+                disabled={!ready || visTesting}
+                onClick={() => visionTestRef.current?.click()}
+              >
+                {visTesting ? 'Captioning…' : 'Test Vision on Image'}
+              </button>
+              <input
+                ref={visionTestRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                hidden
+                onChange={e => {
+                  const file = e.target.files?.[0];
+                  e.currentTarget.value = '';
+                  if (!file) return;
+                  setVisTesting(true);
+                  void sidecar
+                    .uploadAttachment(file)
+                    .then(att => {
+                      sidecar.send('vision.caption', { filename: att.filename, kind: 'attachment' });
+                    })
+                    .catch(err => useApp.getState().setError(String(err)))
+                    .finally(() => setVisTesting(false));
+                }}
+              />
+            </div>
+            {lastVisionCaption && (
+              <p className="muted" style={{ marginTop: 8 }}>
+                <strong>Vision ({lastVisionCaption.provider}):</strong> {lastVisionCaption.caption}
+                {lastVisionCaption.fallback_used ? ` (fallback: ${lastVisionCaption.fallback_reason})` : ''}
+              </p>
             )}
           </fieldset>
 

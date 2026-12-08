@@ -85,15 +85,11 @@ Type `/` in the chat input to open the autocomplete popup. Supported commands ca
 
 ## 4. Running SillyTavern Themes Directly (`.json`)
 
-Open **Model & prompts → Appearance & SillyTavern Themes (.json)**:
+Open **Appearance** from the Studio sidebar.
 
-1. **Import `.json`:** Click **+ Import ST Theme (.json)** and choose any SillyTavern theme `.json` file (exported from SillyTavern).
-2. **Built-In Themes:** Switch immediately between **SillyCompanion Default**, **Dark Lite (ST Classic)**, **Catppuccin Mocha**, **Nordic Slate**, and **Sakura Glass**.
-3. **Customize Live:** Click **Customize** on any theme to edit its 10 `--SmartTheme*` color tokens, chat display style (**Default List**, **Bubbles**, or **Document**), avatar shape (**Round**, **Rectangular**, **Square**, **Rounded**), chat width (`vw`), font scale, blur strength, shadow width, `noShadows`, `fast_ui_mode`, and `custom_css`.
-4. **Safety & Compatibility:**
-   - Studio exposes compatible DOM selectors (`#sheld`, `#chat`, `.mes[is_user="true|false"]`, `.mesAvatarWrapper`, `.avatar`, `.mes_block`, `.ch_name`, `.name_text`, `.mes_text`, `#send_form`, `#send_textarea`) so standard ST `custom_css` works directly inside Studio.
-   - The **Desktop Pet window** is always isolated from custom themes to preserve transparency and click-through hit testing.
-   - Imported `custom_css` is sanitized automatically (`@import`, `javascript:`, `expression()`, `-moz-binding`, `behavior:`, SVG data URIs, and remote `http(s)://` URLs are stripped). You can toggle **Run theme Custom CSS** off or click **Reset to Default** anytime.
+1. Choose a built-in or saved **Theme preset**, or use **Import JSON** to apply a SillyTavern theme file. **Export JSON** downloads the applied preset.
+2. Edit the chat style, avatar shape, width, font scale, colors, blur, and shadows. The sample conversation updates as you edit. **Save changes** updates an editable preset, and **Save as new** creates and applies a copy. **Discard edits** restores the preview to its saved values.
+3. Edit **Custom CSS** under **Effects and custom CSS**. Saved CSS can use the supported SillyTavern selectors, including `#sheld`, `#chat`, `.mes[is_user="true|false"]`, `.mes_block`, `.mes_text`, `#send_form`, and `#send_textarea`. Use **Apply saved custom CSS** to control whether Studio uses it. **Use default theme** switches back to the default Studio appearance.
 
 ---
 
@@ -111,8 +107,14 @@ Open the **Avatars** tab:
 
 Open **Desktop companion**:
 
-- **Chat-Model Voice Mode:** Uses **Current chat model** + local **Whisper STT** (`faster-whisper`, downloaded on demand) + your selected TTS engine (**Edge TTS**, **Kokoro**, **ElevenLabs**, or **GPT-SoVITS**) with real-time viseme mouth animation.
-- **Native Real-Time Live Calls:** Click **Add Live model** to save profiles for **Gemini Live**, **OpenAI Realtime**, **Grok Voice**, or custom `ws://`/`wss://` endpoints with custom model and voice IDs. Start a call from **Start voice call** in Studio or **Call** on the Pet overlay.
+- **All Call Types (Pet Call Menu & Studio):** Both the Pet overlay's **◉ Call ▾** menu and **Model & prompts → Voice conversations** list all supported call modes: **Gemini Live (Audio)**, **Gemini Live Full (Screen + PC Audio)**, **Chat Model + Whisper + TTS**, **OpenAI Realtime**, **Grok Voice**, **Haru-4B** (`haru.server`), **`speech.cpp` GGUF**, and **Moshi / PersonaPlex**.
+- **AI Song Cover & Pet Karaoke (`mason369/AI-RVC`):** Under **Model & prompts → AI Song Cover & Pet Karaoke**, connect a running [mason369/AI-RVC](https://github.com/mason369/AI-RVC) server (`http://127.0.0.1:7860`, local or Kaggle tunnel), upload `.zip`/`.pth`/`.index`/`.wav` models, generate full-song covers or a-cappella conversions (`RMVPE`/`FCPE`/`CREPE`/`Harvest`), or import any audio track directly and click **Sing with Pet** for live avatar lip-sync singing.
+- **Live Background Sing-Along (low delay):** Turn on **Start Live Sing-Along** to have her sing along with whatever is playing on your PC. She listens through WASAPI loopback and converts short blocks (default 0.2 s, with 0.5 s of context) through RVC into one continuous, crossfaded output, so she is a few hundred milliseconds behind the song instead of seconds. The status line shows the measured delay, conversion time, and any dropouts.
+  - **Speed:** use a local `.pth` voice with an NVIDIA GPU (CUDA PyTorch in the sidecar). On CPU each block can take longer than the block itself and she will fall behind; raise the block length if you see dropouts.
+  - **Same speakers:** keep **Echo cancel** on. It finds her own voice in the captured audio and subtracts it so she does not re-sing herself. Headphones avoid the problem entirely.
+  - **Perfect sync:** play the song into a virtual cable (for example VB-CABLE), pick the cable as **Background music speaker**, your real speakers as **Her voice output speaker**, and turn on **Music passthrough**. The song is replayed delayed by exactly the same amount as her voice, so they line up; **Remove the original singer** turns it into karaoke. Passthrough refuses to start when capture and output are the same device, because that would feed back.
+  - **No delay at all:** for a song you know in advance, use **Generate Cover** to render it once, then **Sing with Pet**.
+  - Use a voice model you own or are licensed to use.
 - **Audio Hardware & Privacy:** Click **Refresh audio devices** to bind specific built-in or USB microphones and speakers. Screen sharing and PC-audio capture remain **off by default** and run only in explicit 60-second sessions unless stopped early or blocked by **Blindfold**.
 
 ---
@@ -128,6 +130,8 @@ Open **Desktop companion**:
 ## 8. Quick Troubleshooting
 
 - **Local model won't call tools:** Ensure **Backend driver** is `litellm`, **API mode** is `chat`, Ollama models use `ollama_chat/<model>` (not `ollama/`), LM Studio uses `lm_studio/<model>` with `http://127.0.0.1:1234/v1`, and the loaded model supports function calling (e.g., Qwen 2.5/3, Llama 3.1+, Mistral/Devstral, Gemma 4).
+- **Thinking models (Gemma 4, Qwen3/3.5, DeepSeek-R1, gpt-oss):** These reason privately before replying. Chat requests add 1,024 tokens of reasoning headroom on top of **Max Reply Tokens**, so the visible reply is not cut short. Other models that stream reasoning get the same headroom after their first reply. Use `ollama_chat/<model>`, not plain `ollama/<model>`, which can show the model's raw "Thinking Process" text in chat.
+- **Episodic memory with a local embedding model:** Memories saved before you set an embedding model, or while its server was down, use a built-in fallback vector. They are re-embedded automatically during later recalls once the model server is reachable.
 - **Direct text servers (KoboldCpp / llama.cpp `/completion`):** Keep **API mode** on `text` and pick an **Instruct template** matching your model; tool calling is automatically omitted because raw text completion lacks structured OpenAI tool schemas.
-- **Theme looks unreadable after import:** Click **Reset to Default** or uncheck **Run theme Custom CSS** under **Model & prompts → Appearance & SillyTavern Themes**.
+- If an imported theme is hard to read, open **Appearance** and choose **Use default theme** or turn off **Apply saved custom CSS**.
 - **Legacy PyQt mode needed:** Run `python main.py --legacy` from the repository root.

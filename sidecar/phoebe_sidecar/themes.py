@@ -32,21 +32,22 @@ COLOR_KEYS: tuple[str, ...] = (
 
 DEFAULT_THEME_DATA: dict[str, Any] = {
     "name": "SillyCompanion Default",
-    "main_text_color": "rgba(230, 231, 238, 1)",
-    "italics_text_color": "rgba(182, 169, 214, 1)",
-    "underline_text_color": "rgba(188, 231, 207, 1)",
-    "quote_text_color": "rgba(238, 240, 250, 1)",
-    "blur_tint_color": "rgba(21, 24, 35, 0.96)",
-    "chat_tint_color": "rgba(16, 18, 27, 1)",
-    "user_mes_blur_tint_color": "rgba(36, 48, 66, 0.35)",
-    "bot_mes_blur_tint_color": "rgba(49, 43, 67, 0.35)",
-    "shadow_color": "rgba(0, 0, 0, 0.5)",
-    "border_color": "rgba(48, 52, 68, 0.9)",
-    "blur_strength": 10,
+    # Minimal neutral greys with an AI purple accent (mirrors the Studio's built-in tokens)
+    "main_text_color": "rgba(236, 236, 241, 1)",
+    "italics_text_color": "rgba(196, 181, 253, 1)",
+    "underline_text_color": "rgba(165, 243, 252, 1)",
+    "quote_text_color": "rgba(167, 139, 250, 1)",
+    "blur_tint_color": "rgba(19, 19, 22, 1)",
+    "chat_tint_color": "rgba(11, 11, 14, 1)",
+    "user_mes_blur_tint_color": "rgba(124, 58, 237, 1)",
+    "bot_mes_blur_tint_color": "rgba(28, 28, 33, 1)",
+    "shadow_color": "rgba(0, 0, 0, 0.45)",
+    "border_color": "rgba(39, 39, 42, 1)",
+    "blur_strength": 0,
     "shadow_width": 0,
     "font_scale": 1.0,
     "chat_width": 65,
-    "chat_display": 0,
+    "chat_display": 1,
     "avatar_style": 3,
     "fast_ui_mode": False,
     "noShadows": True,
@@ -59,6 +60,33 @@ BUILTIN_THEMES: tuple[dict[str, Any], ...] = (
         "id": DEFAULT_THEME_ID,
         "name": "SillyCompanion Default",
         "data": copy.deepcopy(DEFAULT_THEME_DATA),
+    },
+    {
+        "id": "builtin-light",
+        "name": "SillyCompanion Light",
+        "data": {
+            "name": "SillyCompanion Light",
+            "main_text_color": "rgba(24, 24, 27, 1)",
+            "italics_text_color": "rgba(109, 40, 217, 1)",
+            "underline_text_color": "rgba(14, 116, 144, 1)",
+            "quote_text_color": "rgba(124, 58, 237, 1)",
+            "blur_tint_color": "rgba(255, 255, 255, 1)",
+            "chat_tint_color": "rgba(250, 250, 250, 1)",
+            "user_mes_blur_tint_color": "rgba(124, 58, 237, 1)",
+            "bot_mes_blur_tint_color": "rgba(244, 244, 245, 1)",
+            "shadow_color": "rgba(24, 24, 27, 0.08)",
+            "border_color": "rgba(228, 228, 231, 1)",
+            "blur_strength": 0,
+            "shadow_width": 0,
+            "font_scale": 1.0,
+            "chat_width": 65,
+            "chat_display": 1,
+            "avatar_style": 3,
+            "fast_ui_mode": False,
+            "noShadows": True,
+            "waifuMode": False,
+            "custom_css": "",
+        },
     },
     {
         "id": "builtin-dark-lite",
@@ -223,7 +251,7 @@ def sanitize_custom_css(css: Any) -> tuple[str, list[str]]:
         out = raw_bytes[:MAX_CUSTOM_CSS_BYTES].decode("utf-8", errors="ignore")
         warnings.append(f"Truncated custom CSS to {MAX_CUSTOM_CSS_BYTES // 1000} KB.")
 
-    out, import_count = _AT_IMPORT_RE.subn("/* blocked @import */", out)
+    out, import_count = _AT_IMPORT_RE.subn("/* blocked external import */", out)
     if import_count:
         warnings.append(f"Blocked {import_count} external @import/@charset rule(s).")
 

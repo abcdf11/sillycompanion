@@ -1,20 +1,20 @@
-import { useEffect } from 'react';
+import { useEffect, type CSSProperties } from 'react';
 import type { ThemeItem } from '../protocol';
 import { useApp } from './store';
 
 export const CUSTOM_CSS_STYLE_ID = 'sillytavern-custom-theme-css';
 
 export const ST_COLOR_FIELDS = [
-  { key: 'main_text_color', label: 'Main Text', cssVar: '--SmartThemeBodyColor', fallback: 'rgba(230, 231, 238, 1)' },
-  { key: 'italics_text_color', label: 'Italics / *Action*', cssVar: '--SmartThemeEmColor', fallback: 'rgba(182, 169, 214, 1)' },
-  { key: 'underline_text_color', label: 'Underline', cssVar: '--SmartThemeUnderlineColor', fallback: 'rgba(188, 231, 207, 1)' },
-  { key: 'quote_text_color', label: 'Dialogue Quotes', cssVar: '--SmartThemeQuoteColor', fallback: 'rgba(238, 240, 250, 1)' },
-  { key: 'blur_tint_color', label: 'Panel / Sidebar Tint', cssVar: '--SmartThemeBlurTintColor', fallback: 'rgba(21, 24, 35, 0.96)' },
-  { key: 'chat_tint_color', label: 'Chat Background Tint', cssVar: '--SmartThemeChatTintColor', fallback: 'rgba(16, 18, 27, 1)' },
-  { key: 'user_mes_blur_tint_color', label: 'User Message Tint', cssVar: '--SmartThemeUserMesBlurTintColor', fallback: 'rgba(36, 48, 66, 0.35)' },
-  { key: 'bot_mes_blur_tint_color', label: 'Bot Message Tint', cssVar: '--SmartThemeBotMesBlurTintColor', fallback: 'rgba(49, 43, 67, 0.35)' },
-  { key: 'shadow_color', label: 'Shadow Color', cssVar: '--SmartThemeShadowColor', fallback: 'rgba(0, 0, 0, 0.5)' },
-  { key: 'border_color', label: 'Border Color', cssVar: '--SmartThemeBorderColor', fallback: 'rgba(48, 52, 68, 0.9)' },
+  { key: 'main_text_color', label: 'Main text', cssVar: '--SmartThemeBodyColor', fallback: 'rgba(236, 236, 241, 1)' },
+  { key: 'italics_text_color', label: 'Italic text', cssVar: '--SmartThemeEmColor', fallback: 'rgba(196, 181, 253, 1)' },
+  { key: 'underline_text_color', label: 'Underlined text', cssVar: '--SmartThemeUnderlineColor', fallback: 'rgba(165, 243, 252, 1)' },
+  { key: 'quote_text_color', label: 'Quote text and accent', cssVar: '--SmartThemeQuoteColor', fallback: 'rgba(167, 139, 250, 1)' },
+  { key: 'blur_tint_color', label: 'Panel tint', cssVar: '--SmartThemeBlurTintColor', fallback: 'rgba(19, 19, 22, 1)' },
+  { key: 'chat_tint_color', label: 'Chat background tint', cssVar: '--SmartThemeChatTintColor', fallback: 'rgba(11, 11, 14, 1)' },
+  { key: 'user_mes_blur_tint_color', label: 'User message tint', cssVar: '--SmartThemeUserMesBlurTintColor', fallback: 'rgba(124, 58, 237, 1)' },
+  { key: 'bot_mes_blur_tint_color', label: 'Companion message tint', cssVar: '--SmartThemeBotMesBlurTintColor', fallback: 'rgba(28, 28, 33, 1)' },
+  { key: 'shadow_color', label: 'Text shadow color', cssVar: '--SmartThemeShadowColor', fallback: 'rgba(0, 0, 0, 0.45)' },
+  { key: 'border_color', label: 'UI border color', cssVar: '--SmartThemeBorderColor', fallback: 'rgba(39, 39, 42, 1)' },
 ] as const;
 
 const ST_CSS_VARS = [
@@ -28,6 +28,10 @@ const ST_CSS_VARS = [
   '--fontScale',
   '--mainFontSize',
   '--sheldWidth',
+  '--st-base',
+  '--st-accent-fg',
+  '--st-user-fg',
+  '--st-scheme',
 ];
 
 const ST_BODY_CLASSES = [
@@ -41,33 +45,73 @@ const ST_BODY_CLASSES = [
   'waifuMode',
 ] as const;
 
-export function parseColorToRgb(color: string): [number, number, number] | null {
-  const trimmed = color.trim();
-  const rgbMatch = trimmed.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/i);
-  if (rgbMatch) {
-    return [
-      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[1]) || 0))),
-      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[2]) || 0))),
-      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[3]) || 0))),
-    ];
+type Rgb = [number, number, number];
+type Rgba = [...Rgb, number];
+let colorParser: CanvasRenderingContext2D | null = null;
+
+function parseSrgb(color: string): Rgba | null {
+  const hex = color.match(/^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i)?.[1];
+  if (hex) {
+    const digits = hex.length <= 4 ? Array.from(hex, digit => digit + digit).join('') : hex;
+    const channel = (offset: number) => parseInt(digits.slice(offset, offset + 2), 16);
+    return [channel(0), channel(2), channel(4), digits.length === 8 ? channel(6) / 255 : 1];
   }
-  const hex = trimmed.replace(/^#/, '');
-  if (/^[0-9a-fA-F]{3,4}$/.test(hex)) {
-    return [
-      parseInt(hex[0] + hex[0], 16),
-      parseInt(hex[1] + hex[1], 16),
-      parseInt(hex[2] + hex[2], 16),
-    ];
-  }
-  if (/^[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/.test(hex)) {
-    return [
-      parseInt(hex.slice(0, 2), 16),
-      parseInt(hex.slice(2, 4), 16),
-      parseInt(hex.slice(4, 6), 16),
-    ];
-  }
-  return null;
+  const match = color.match(/^rgba?\(\s*([+-]?(?:\d+\.?\d*|\.\d+)%?)(?:\s*,\s*|\s+)([+-]?(?:\d+\.?\d*|\.\d+)%?)(?:\s*,\s*|\s+)([+-]?(?:\d+\.?\d*|\.\d+)%?)(?:\s*[,/]\s*([+-]?(?:\d+\.?\d*|\.\d+)%?))?\s*\)$/i);
+  if (!match) return null;
+  const rgbChannel = (value: string) => Math.round(Math.max(0, Math.min(255, value.endsWith('%') ? parseFloat(value) * 255 / 100 : Number(value))));
+  const alpha = match[4] ?? '1';
+  return [
+    rgbChannel(match[1]), rgbChannel(match[2]), rgbChannel(match[3]),
+    Math.max(0, Math.min(1, alpha.endsWith('%') ? parseFloat(alpha) / 100 : Number(alpha))),
+  ];
 }
+
+/** Parse the color formats accepted by the theme JSON, including translucent tints. */
+export function parseColorToRgba(color: string): Rgba | null {
+  const value = color.trim();
+  // Accept absolute colors from the theme format. The browser resolves HSL and names.
+  if (!/^(?:#[\da-f]+|(?:rgba?|hsla?)\([\d.%\s,/deg+-]+\)|[a-z]+)$/i.test(value)
+      || /^(?:inherit|initial|unset|revert|currentcolor)$/i.test(value)) return null;
+  if (typeof document === 'undefined') return parseSrgb(value);
+  if (!CSS.supports('color', value)) return null;
+  const srgb = parseSrgb(value);
+  if (srgb) return srgb;
+  colorParser ??= document.createElement('canvas').getContext('2d');
+  if (!colorParser) return null;
+  colorParser.fillStyle = value;
+  return parseSrgb(colorParser.fillStyle);
+}
+
+export function parseColorToRgb(color: string): Rgb | null {
+  const rgba = parseColorToRgba(color);
+  return rgba ? [rgba[0], rgba[1], rgba[2]] : null;
+}
+
+/** Composite a possibly translucent colour over an opaque base. */
+export function compositeOver(color: string, base: [number, number, number]): [number, number, number] {
+  const c = parseColorToRgba(color);
+  if (!c) return base;
+  const a = c[3];
+  return [0, 1, 2].map(i => Math.round(c[i] * a + base[i] * (1 - a))) as [number, number, number];
+}
+
+/** WCAG relative luminance of an sRGB colour (0..1). */
+export function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/** Black or white, whichever reads better on the given opaque background. */
+export function readableOn(bg: [number, number, number]): string {
+  const l = relativeLuminance(bg);
+  return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? '#ffffff' : '#000000';
+}
+
+const DARK_BASE: [number, number, number] = [11, 11, 14];
+const LIGHT_BASE: [number, number, number] = [250, 250, 250];
 
 export function colorToHex(color: string, fallback = '#ffffff'): string {
   const rgb = parseColorToRgb(color);
@@ -80,7 +124,7 @@ export function sanitizeClientCustomCss(css: string): string {
   return css
     .replace(/\0/g, '')
     .replace(/<\s*\/\s*style/gi, '')
-    .replace(/@(?:import|charset)\b[^;{}]*(?:;|$)/gim, '/* blocked @import */')
+    .replace(/@(?:import|charset)\b[^;{}]*(?:;|$)/gim, '/* blocked external import */')
     .replace(/(?:expression\s*\([^)]*\)|javascript\s*:[^;"')]*|vbscript\s*:[^;"')]*|-moz-binding\s*:[^;{}]*|behavior\s*:[^;{}]*)/gi, '/* blocked unsafe rule */')
     .replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gis, (full, _q, rawUrl: string) => {
       const target = rawUrl.trim();
@@ -98,6 +142,7 @@ export function clearSillyTavernTheme(): void {
   const root = document.documentElement;
   if (root.dataset.window !== 'studio') return;
   for (const name of ST_CSS_VARS) root.style.removeProperty(name);
+  root.style.removeProperty('color-scheme');
   delete root.dataset.stTheme;
   delete root.dataset.chatDisplay;
   delete root.dataset.avatarStyle;
@@ -111,29 +156,22 @@ function asNum(v: unknown, low: number, high: number, def: number): number {
   return Math.max(low, Math.min(high, n));
 }
 
-export function applySillyTavernTheme(theme: ThemeItem | null, customCssEnabled: boolean): void {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  if (root.dataset.window !== 'studio') return;
-
-  if (!theme || theme.id === 'builtin-default') {
-    clearSillyTavernTheme();
-    return;
-  }
-
-  const data = theme.data ?? {};
-  root.dataset.stTheme = theme.id;
-
+export function resolveThemeAppearance(data: ThemeItem['data']) {
+  const variables: Record<string, string> = {};
   for (const field of ST_COLOR_FIELDS) {
-    const val = typeof data[field.key] === 'string' && data[field.key] ? String(data[field.key]) : field.fallback;
-    root.style.setProperty(field.cssVar, val);
+    const value = data[field.key];
+    variables[field.cssVar] = typeof value === 'string' && parseColorToRgba(value) ? value : field.fallback;
   }
 
-  const mainText = typeof data.main_text_color === 'string' ? data.main_text_color : 'rgba(220, 220, 210, 1)';
-  const mainRgb = parseColorToRgb(mainText) ?? [220, 220, 210];
-  root.style.setProperty('--SmartThemeCheckboxBgColorR', String(mainRgb[0]));
-  root.style.setProperty('--SmartThemeCheckboxBgColorG', String(mainRgb[1]));
-  root.style.setProperty('--SmartThemeCheckboxBgColorB', String(mainRgb[2]));
+  const mainRgb = parseColorToRgb(variables['--SmartThemeBodyColor']) ?? [236, 236, 241];
+  // SillyTavern paints its tints over a wallpaper; give translucent tints an opaque backstop
+  // on the side that keeps the theme's text readable (light text -> dark base and vice versa).
+  const lightText = relativeLuminance(mainRgb) > 0.4;
+  const base = lightText ? DARK_BASE : LIGHT_BASE;
+  const colorScheme = lightText ? 'dark' : 'light';
+  const chatBg = compositeOver(variables['--SmartThemeChatTintColor'], base);
+  const accent = compositeOver(variables['--SmartThemeQuoteColor'], chatBg);
+  const userBg = compositeOver(variables['--SmartThemeUserMesBlurTintColor'], chatBg);
 
   const blurStrength = Math.round(asNum(data.blur_strength, 0, 50, 10));
   const shadowWidth = Math.round(asNum(data.shadow_width, 0, 20, 1));
@@ -145,27 +183,63 @@ export function applySillyTavernTheme(theme: ThemeItem | null, customCssEnabled:
   const noShadows = Boolean(data.noShadows);
   const waifuMode = Boolean(data.waifuMode);
 
-  root.style.setProperty('--blurStrength', String(blurStrength));
-  root.style.setProperty('--SmartThemeBlurStrength', `${fastUi ? 0 : blurStrength}px`);
-  root.style.setProperty('--shadowWidth', String(noShadows ? 0 : shadowWidth));
-  root.style.setProperty('--fontScale', String(fontScale));
-  root.style.setProperty('--mainFontSize', `calc(${fontScale} * 14px)`);
-  root.style.setProperty('--sheldWidth', `${chatWidth}vw`);
+  Object.assign(variables, {
+    '--st-base': `rgb(${base.join(', ')})`,
+    '--st-scheme': colorScheme,
+    '--st-accent-fg': readableOn(accent),
+    '--st-user-fg': readableOn(userBg),
+    '--SmartThemeCheckboxBgColorR': String(mainRgb[0]),
+    '--SmartThemeCheckboxBgColorG': String(mainRgb[1]),
+    '--SmartThemeCheckboxBgColorB': String(mainRgb[2]),
+    '--blurStrength': String(blurStrength),
+    '--SmartThemeBlurStrength': `${fastUi ? 0 : blurStrength}px`,
+    '--shadowWidth': String(noShadows ? 0 : shadowWidth),
+    '--fontScale': String(fontScale),
+    '--mainFontSize': `${fontScale * 14}px`,
+    '--sheldWidth': `${chatWidth}vw`,
+  });
+  return {
+    variables, colorScheme, chatWidth, fastUi, noShadows, waifuMode,
+    chatDisplay: ['default', 'bubbles', 'document'][chatDisplay],
+    avatarStyle: ['round', 'rectangular', 'square', 'rounded'][avatarStyle],
+  };
+}
 
-  root.dataset.chatDisplay = chatDisplay === 1 ? 'bubbles' : chatDisplay === 2 ? 'document' : 'default';
-  root.dataset.avatarStyle =
-    avatarStyle === 1 ? 'rectangular' : avatarStyle === 2 ? 'square' : avatarStyle === 3 ? 'rounded' : 'round';
+export function themePreviewStyle(appearance: ReturnType<typeof resolveThemeAppearance>): CSSProperties {
+  return {
+    ...appearance.variables,
+    '--preview-chat-width': `${appearance.chatWidth}%`,
+    colorScheme: appearance.colorScheme,
+  } as CSSProperties;
+}
+
+export function applySillyTavernTheme(theme: ThemeItem | null, customCssEnabled: boolean): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (root.dataset.window !== 'studio') return;
+  if (!theme || theme.id === 'builtin-default') {
+    clearSillyTavernTheme();
+    return;
+  }
+
+  const data = theme.data ?? {};
+  const appearance = resolveThemeAppearance(data);
+  root.dataset.stTheme = theme.id;
+  root.dataset.chatDisplay = appearance.chatDisplay;
+  root.dataset.avatarStyle = appearance.avatarStyle;
+  root.style.colorScheme = appearance.colorScheme;
+  for (const [name, value] of Object.entries(appearance.variables)) root.style.setProperty(name, value);
 
   const body = document.body;
   if (body) {
-    body.classList.toggle('bubblechat', chatDisplay === 1);
-    body.classList.toggle('documentstyle', chatDisplay === 2);
-    body.classList.toggle('big-avatars', avatarStyle === 1);
-    body.classList.toggle('square-avatars', avatarStyle === 2);
-    body.classList.toggle('rounded-avatars', avatarStyle === 3);
-    body.classList.toggle('noShadows', noShadows);
-    body.classList.toggle('no-blur', fastUi);
-    body.classList.toggle('waifuMode', waifuMode);
+    body.classList.toggle('bubblechat', appearance.chatDisplay === 'bubbles');
+    body.classList.toggle('documentstyle', appearance.chatDisplay === 'document');
+    body.classList.toggle('big-avatars', appearance.avatarStyle === 'rectangular');
+    body.classList.toggle('square-avatars', appearance.avatarStyle === 'square');
+    body.classList.toggle('rounded-avatars', appearance.avatarStyle === 'rounded');
+    body.classList.toggle('noShadows', appearance.noShadows);
+    body.classList.toggle('no-blur', appearance.fastUi);
+    body.classList.toggle('waifuMode', appearance.waifuMode);
   }
 
   const customCss = typeof data.custom_css === 'string' ? sanitizeClientCustomCss(data.custom_css) : '';

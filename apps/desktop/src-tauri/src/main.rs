@@ -41,7 +41,10 @@ fn main() {
                 "pet" => if let Some(window) = app.get_webview_window("pet") {
                     let _ = if window.is_visible().unwrap_or(false) { window.hide() } else { window.show() };
                 },
-                "quit" => app.exit(0),
+                "quit" => {
+                    sidecar::stop(app);
+                    app.exit(0);
+                }
                 "reset" => { let _ = clickthrough::reset_pet(app.clone()); }
                 _ => (),
             }).build(app)?;

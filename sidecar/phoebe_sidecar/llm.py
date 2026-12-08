@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
@@ -22,6 +23,39 @@ from .backends import stream_text_completion
 logger = logging.getLogger("phoebe.sidecar.llm")
 
 _EXTRA_BODY_SAMPLERS = ("min_p", "top_k", "repetition_penalty", "typical_p", "top_a")
+
+# Thinking models (Gemma 4, Qwen3, DeepSeek-R1, gpt-oss...) spend completion tokens on hidden
+# reasoning before the visible reply. Counting that against the user's reply length cuts
+# replies off mid-sentence (or leaves them empty), so these routes get extra headroom.
+REASONING_HEADROOM = 1024
+_REASONING_MODEL_RE = re.compile(
+    r"gemma-?4|qwen-?3|qwq|deepseek-?r1|gpt-oss|magistral|phi-?4-?(mini-)?reasoning|reasoning|thinking",
+    re.IGNORECASE,
+)
+_learned_reasoners: set[tuple[str, str]] = set()
+
+
+def _route_key(cfg: "LlmSettings") -> tuple[str, str]:
+    return (cfg.model.strip().lower(), cfg.api_base.strip().rstrip("/").lower())
+
+
+def is_reasoning_route(cfg: "LlmSettings") -> bool:
+    """Known thinking-model family, or a route that has streamed reasoning before."""
+    return bool(_REASONING_MODEL_RE.search(cfg.model or "")) or _route_key(cfg) in _learned_reasoners
+
+
+def _note_reasoning(cfg: "LlmSettings") -> None:
+    key = _route_key(cfg)
+    if key not in _learned_reasoners:
+        _learned_reasoners.add(key)
+        logger.info("Model %s streams hidden reasoning; adding %d tokens of headroom from now on.",
+                    cfg.model, REASONING_HEADROOM)
+
+
+def effective_max_tokens(cfg: "LlmSettings") -> int:
+    """Completion budget sent to the provider: the reply length plus reasoning headroom."""
+    base = int(cfg.max_tokens or 400)
+    return base + REASONING_HEADROOM if is_reasoning_route(cfg) else base
 
 
 @dataclass
@@ -56,6 +90,7 @@ class LlmSettings:
     xtc_probability: float = 0.0
     banned_tokens: str = ""
     stop_strings: str = ""
+    openclaw_timeout_sec: int = 900
     stop: tuple[str, ...] = ()
 
     @classmethod
@@ -96,10 +131,10 @@ def _kwargs(cfg: LlmSettings, messages: list[dict[str, Any]], tools: list[dict[s
         "messages": messages,
         "temperature": cfg.temperature,
         "top_p": cfg.top_p,
-        "max_tokens": cfg.max_tokens,
+        "max_tokens": effective_max_tokens(cfg),
         "stream": True,
         "drop_params": True,
-        "timeout": 300 if "openclaw" in cfg.model.lower() else 90,
+        "timeout": max(60, min(3600, int(cfg.openclaw_timeout_sec or 900))) if "openclaw" in cfg.model.lower() else 90,
         "num_retries": 0,
     }
     if tools:
@@ -264,6 +299,7 @@ async def _stream_chunks(
         if resp is None:
             return
         iterator = resp.__aiter__()
+        saw_reasoning = False
         while True:
             try:
                 chunk = await wait_or_stop(anext(iterator))
@@ -271,6 +307,9 @@ async def _stream_chunks(
                 break
             if chunk is None:
                 break
+            if not saw_reasoning and _chunk_has_reasoning(chunk):
+                saw_reasoning = True
+                _note_reasoning(cfg)
             yield chunk
     finally:
         for task in (pending, stopper):
@@ -283,6 +322,14 @@ async def _stream_chunks(
                 await close()
             except Exception:  # pragma: no cover - best effort
                 pass
+
+
+def _chunk_has_reasoning(chunk: Any) -> bool:
+    try:
+        delta = chunk.choices[0].delta
+    except (AttributeError, IndexError):
+        return False
+    return bool(getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None))
 
 
 def friendly_error(exc: BaseException) -> str:
@@ -301,4 +348,13 @@ def friendly_error(exc: BaseException) -> str:
     return "The model request failed. Check the model, endpoint and provider settings."
 
 
-__all__ = ["LlmSettings", "stream_chat", "stream_chat_events", "supports_tools", "friendly_error"]
+__all__ = [
+    "LlmSettings",
+    "stream_chat",
+    "stream_chat_events",
+    "supports_tools",
+    "friendly_error",
+    "effective_max_tokens",
+    "is_reasoning_route",
+    "REASONING_HEADROOM",
+]

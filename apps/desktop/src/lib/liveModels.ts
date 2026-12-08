@@ -6,5 +6,6 @@ export function canStartLive(settings: Settings): boolean {
   const profile = settings.live_profiles.find(item => item.id === settings.live_profile_id);
   if (!profile) return false;
   if (profile.protocol === 'gemini') return profile.has_api_key || settings.gemini_api_key;
+  if (profile.protocol === 'haru' || profile.protocol === 'speech_cpp' || profile.protocol === 'moshi') return true;
   return profile.has_api_key || !!profile.endpoint;
 }

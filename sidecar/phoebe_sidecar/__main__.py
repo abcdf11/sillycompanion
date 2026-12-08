@@ -15,6 +15,7 @@ import secrets
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 import uvicorn
@@ -59,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
                         "novelai_api_key",
                         "horde_api_key",
                         "image_api_key",
+                        "vision_api_key",
                         "translate_api_key",
                     ):
                         secret = settings.get(key)
@@ -117,12 +119,18 @@ def main(argv: list[str] | None = None) -> int:
                     finally:
                         kernel32.CloseHandle(handle)
                     server.should_exit = True
+                    time.sleep(3.0)
+                    os._exit(0)
                 elif ctypes.get_last_error() == ERROR_INVALID_PARAMETER:
                     server.should_exit = True
+                    time.sleep(3.0)
+                    os._exit(0)
                 return
             while sys.stdin.buffer.read(1):
                 pass
             server.should_exit = True
+            time.sleep(3.0)
+            os._exit(0)
         threading.Thread(target=watch_supervisor, name="PhoebeParentWatch", daemon=True).start()
 
     async def run() -> None:

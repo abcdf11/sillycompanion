@@ -34,9 +34,20 @@ class Hello(BaseModel):
     version: str = ""
 
 
+class AttachmentRef(BaseModel):
+    filename: str = Field(min_length=1, max_length=160)
+    mime: str = Field(default="image/png", max_length=80)
+    width: int = Field(default=0, ge=0)
+    height: int = Field(default=0, ge=0)
+    caption: str = Field(default="", max_length=2000)
+    kind: Literal["attachment", "generated"] = "attachment"
+    prompt: str = Field(default="", max_length=2000)
+
+
 class ChatSend(BaseModel):
     chat_id: str | None = None
-    text: str = Field(min_length=1, max_length=20000)
+    text: str = Field(default="", max_length=20000)
+    attachments: list[AttachmentRef] = Field(default_factory=list, max_length=6)
 
 
 class ChatRegenerate(BaseModel):
@@ -344,8 +355,21 @@ class DataBankSearch(BaseModel):
 
 
 class ImageGenerate(BaseModel):
-    prompt: str = Field(min_length=1, max_length=2000)
+    prompt: str = Field(default="", max_length=2000)
     chat_id: str | None = None
+    mode: Literal["prompt", "scene", "you", "me", "background", "last"] = "prompt"
+
+
+class ImageListModels(BaseModel):
+    provider: Literal["pollinations", "a1111", "comfyui", "sd_cpp", "openai"] | None = None
+    url: str | None = Field(default=None, max_length=2000)
+    model: str | None = Field(default=None, max_length=500)
+
+
+class VisionCaption(BaseModel):
+    filename: str = Field(min_length=1, max_length=160)
+    kind: Literal["attachment", "generated"] = "attachment"
+    prompt: str = Field(default="", max_length=1000)
 
 
 class TranslateRequest(BaseModel):
@@ -371,6 +395,67 @@ class TtsModelRef(BaseModel):
 
 class TtsModelTest(BaseModel):
     text: str = Field(default="Hello! Your local voice model is ready.", min_length=1, max_length=400)
+
+
+class S2sModelRegister(BaseModel):
+    model_path: str = Field(default="", max_length=1000)
+    name: str = Field(default="", max_length=120)
+    engine: Literal["auto", "haru_gguf", "haru_hf", "moshi_local", "custom_s2s"] = "auto"
+    server_command: str = Field(default="", max_length=1000)
+    ref_audio_path: str = Field(default="", max_length=1000)
+    endpoint: str = Field(default="", max_length=1000)
+    sample_rate: int = Field(default=24000, ge=8000, le=48000)
+    frame_ms: int = Field(default=133, ge=20, le=500)
+    full_duplex: bool = True
+    create_live_profile: bool = True
+
+
+class S2sModelRef(BaseModel):
+    model_id: str = Field(min_length=1, max_length=128)
+
+
+class SongCoverModelRegister(BaseModel):
+    model_path: str = Field(default="", max_length=1000)
+    index_path: str = Field(default="", max_length=1000)
+    ref_audio_path: str = Field(default="", max_length=1000)
+    name: str = Field(default="", max_length=120)
+    engine: Literal["auto", "ai_rvc", "rvc_v2", "sovits_svc", "seed_vc", "rvc_api"] = "auto"
+    api_url: str = Field(default="", max_length=1000)
+    command_template: str = Field(default="", max_length=1000)
+    default_pitch: int = Field(default=0, ge=-12, le=12)
+    f0_method: Literal["rmvpe", "fcpe", "crepe", "harvest"] = "rmvpe"
+
+
+class SongCoverModelRef(BaseModel):
+    model_id: str = Field(min_length=1, max_length=128)
+
+
+class SongCoverTrackRef(BaseModel):
+    track_id: str = Field(min_length=1, max_length=128)
+
+
+class SongCoverPing(BaseModel):
+    api_url: str = Field(default="http://127.0.0.1:7860", max_length=1000)
+
+
+class SingAlongStart(BaseModel):
+    model_id: str = Field(min_length=1, max_length=128)
+    pitch_shift: int = Field(default=0, ge=-12, le=12)
+    index_rate: float = Field(default=0.5, ge=0.0, le=1.0)
+    f0_method: Literal["rmvpe", "fcpe", "crepe", "harvest"] = "fcpe"
+    block_sec: float = Field(default=0.2, ge=0.1, le=1.0)
+    context_sec: float = Field(default=0.5, ge=0.25, le=3.0)
+    crossfade_ms: float = Field(default=60.0, ge=10.0, le=200.0)
+    chunk_sec: float | None = Field(default=None, ge=0.0, le=10.0)  # legacy, ignored
+    isolate_vocals: bool = True
+    separate_vocals: bool = False
+    echo_safe: bool = True
+    vocal_gain: float = Field(default=0.85, ge=0.1, le=2.0)
+    music_passthrough: bool = False
+    music_gain: float = Field(default=1.0, ge=0.0, le=1.5)
+    remove_original_vocals: bool = True
+    capture_device: str = Field(default="", max_length=250)
+    output_device: str = Field(default="", max_length=250)
 
 
 class SettingsPatch(BaseModel):
@@ -470,20 +555,42 @@ class SettingsPatch(BaseModel):
     heartbeat_quiet_end: int | None = Field(default=None, ge=0, le=23)
     heartbeat_allow_chat: bool | None = None
     agent_tool_instructions: bool | None = None
+    agent_max_steps: int | None = Field(default=None, ge=1, le=50)
     openclaw_enabled: bool | None = None
     openclaw_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
     openclaw_token: str | None = Field(default=None, max_length=4000)
     openclaw_model: str | None = Field(default=None, min_length=1, max_length=250)
     openclaw_require_approval: bool | None = None
+    openclaw_timeout_sec: int | None = Field(default=None, ge=60, le=3600)
     memory_enabled: bool | None = None
     memory_top_k: int | None = Field(default=None, ge=1, le=20)
     memory_embedding_model: str | None = Field(default=None, max_length=250)
     databank_enabled: bool | None = None
     databank_top_k: int | None = Field(default=None, ge=1, le=12)
-    image_provider: Literal["pollinations", "a1111", "comfyui", "openai"] | None = None
-    image_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
+    image_provider: Literal["pollinations", "a1111", "comfyui", "sd_cpp", "openai"] | None = None
+    image_url: str | None = Field(default=None, max_length=2000)
     image_api_key: str | None = Field(default=None, max_length=4000)
-    image_model: str | None = Field(default=None, max_length=250)
+    image_model: str | None = Field(default=None, max_length=500)
+    image_negative_prompt: str | None = Field(default=None, max_length=2000)
+    image_prompt_prefix: str | None = Field(default=None, max_length=1000)
+    image_prompt_suffix: str | None = Field(default=None, max_length=1000)
+    image_width: int | None = Field(default=None, ge=256, le=2048)
+    image_height: int | None = Field(default=None, ge=256, le=2048)
+    image_steps: int | None = Field(default=None, ge=1, le=100)
+    image_cfg: float | None = Field(default=None, ge=0, le=30)
+    image_sampler: str | None = Field(default=None, max_length=120)
+    image_seed: int | None = Field(default=None, ge=-1, le=2147483647)
+    image_comfy_workflow_json: str | None = Field(default=None, max_length=200000)
+    image_sd_cpp_args: str | None = Field(default=None, max_length=2000)
+    image_fallback_free: bool | None = None
+    vision_mode: Literal["auto", "native", "caption"] | None = None
+    vision_model: str | None = Field(default=None, max_length=250)
+    vision_api_base: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
+    vision_api_key: str | None = Field(default=None, max_length=4000)
+    vision_prompt: str | None = Field(default=None, max_length=2000)
+    vision_max_edge: int | None = Field(default=None, ge=256, le=2048)
+    vision_max_images: int | None = Field(default=None, ge=1, le=12)
+    vision_fallback_free: bool | None = None
     translate_provider: Literal["llm", "libretranslate", "deepl"] | None = None
     translate_url: str | None = Field(default=None, max_length=2000, pattern=r"^(https?://\S+)?$")
     translate_api_key: str | None = Field(default=None, max_length=4000)
@@ -502,6 +609,7 @@ class CompanionControl(BaseModel):
 class ApprovalDecision(BaseModel):
     call_id: str = Field(min_length=1, max_length=128)
     allow: bool
+    grant_scope_sec: int = Field(default=0, ge=0, le=1800)
 
 
 class SettingsUpdate(BaseModel):
@@ -568,10 +676,20 @@ __all__ = [
     "DataBankUpload",
     "DataBankRef",
     "DataBankSearch",
+    "AttachmentRef",
     "ImageGenerate",
+    "ImageListModels",
+    "VisionCaption",
     "TranslateRequest",
     "TtsModelRegisterPath",
     "TtsModelRef",
     "TtsModelTest",
+    "S2sModelRegister",
+    "S2sModelRef",
+    "SongCoverModelRegister",
+    "SongCoverModelRef",
+    "SongCoverTrackRef",
+    "SongCoverPing",
+    "SingAlongStart",
     "SettingsUpdate",
 ]

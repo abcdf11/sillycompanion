@@ -217,6 +217,7 @@ class Message:
             **({"speaker_name": self.meta["speaker_name"]} if self.meta.get("speaker_name") else {}),
             "created_at": self.created_at,
             **({"tool_steps": self.meta["tool_steps"]} if self.meta.get("tool_steps") else {}),
+            **({"attachments": self.meta["attachments"]} if self.meta.get("attachments") else {}),
         }
 
 

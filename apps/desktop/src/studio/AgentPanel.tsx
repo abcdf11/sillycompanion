@@ -3,20 +3,49 @@ import { sidecar } from '../lib/sidecar';
 import { useApp } from '../lib/store';
 import type { SettingsPatch } from '../protocol';
 
+const MCP_PRESETS = [
+  {
+    label: '+ Chrome DevTools (Open Browser :9222)',
+    name: 'Chrome DevTools',
+    command: 'npx',
+    args: '-y chrome-devtools-mcp@latest --browserUrl http://127.0.0.1:9222',
+    timeout: 60,
+  },
+  {
+    label: '+ Playwright Browser',
+    name: 'Playwright',
+    command: 'npx',
+    args: '-y @playwright/mcp@latest',
+    timeout: 60,
+  },
+  {
+    label: '+ Local Filesystem',
+    name: 'Filesystem',
+    command: 'npx',
+    args: '-y @modelcontextprotocol/server-filesystem C:\\Users',
+    timeout: 30,
+  },
+] as const;
+
 export function AgentPanel({ ready }: { ready: boolean }) {
   const state = useApp();
   const snapshot = state.snapshot!;
   const agent = snapshot.agent;
+  const activeScopes = agent.active_scopes ?? [];
   const settings = snapshot.settings;
   const openclaw = agent.openclaw;
 
-  // OpenClaw computer agent form
+  // Agent loop & OpenClaw computer agent form
+  const [maxSteps, setMaxSteps] = useState(settings.agent_max_steps ?? 20);
   const [ocUrl, setOcUrl] = useState(settings.openclaw_url);
   const [ocModel, setOcModel] = useState(settings.openclaw_model);
+  const [ocTimeout, setOcTimeout] = useState(settings.openclaw_timeout_sec ?? 900);
   const [ocToken, setOcToken] = useState('');
   const [ocGoal, setOcGoal] = useState('');
+  useEffect(() => { setMaxSteps(settings.agent_max_steps ?? 20); }, [settings.agent_max_steps]);
   useEffect(() => { setOcUrl(settings.openclaw_url); }, [settings.openclaw_url]);
   useEffect(() => { setOcModel(settings.openclaw_model); }, [settings.openclaw_model]);
+  useEffect(() => { setOcTimeout(settings.openclaw_timeout_sec ?? 900); }, [settings.openclaw_timeout_sec]);
 
   // New MCP server form
   const [mcpName, setMcpName] = useState('');
@@ -98,9 +127,12 @@ export function AgentPanel({ ready }: { ready: boolean }) {
 
   function saveOpenClaw(e: React.FormEvent) {
     e.preventDefault();
+    const clampedTimeout = Math.max(60, Math.min(3600, Math.round(ocTimeout || 900)));
+    setOcTimeout(clampedTimeout);
     const patch: SettingsPatch = {
       openclaw_url: ocUrl.trim() || 'http://127.0.0.1:18800',
       openclaw_model: ocModel.trim() || 'openclaw/default',
+      openclaw_timeout_sec: clampedTimeout,
     };
     if (ocToken.trim()) patch.openclaw_token = ocToken.trim();
     patchSetting(patch);
@@ -124,7 +156,7 @@ export function AgentPanel({ ready }: { ready: boolean }) {
       </div>
 
       <fieldset>
-        <legend>Fast Local PC Actions (Tier 1 · &lt;1s)</legend>
+        <legend>Fast Local PC Actions (Tier 1 · Observe / Act / Wait)</legend>
         <div className="subcard-head">
           <label className="checkbox-label">
             <input
@@ -135,10 +167,42 @@ export function AgentPanel({ ready }: { ready: boolean }) {
             />
             Enable fast local PC actions (Chat &amp; Gemini Live)
           </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            Max tool steps per reply
+            <input
+              type="number"
+              min={1}
+              max={50}
+              disabled={!ready}
+              value={maxSteps}
+              onChange={e => setMaxSteps(Number(e.target.value))}
+              onBlur={() => {
+                const clamped = Math.max(1, Math.min(50, Math.round(maxSteps || 20)));
+                setMaxSteps(clamped);
+                if (clamped !== (settings.agent_max_steps ?? 20)) {
+                  patchSetting({ agent_max_steps: clamped });
+                }
+              }}
+              style={{ width: 72 }}
+            />
+          </label>
         </div>
         <p className="muted">
-          Executes quick 1–2 step actions directly on this PC in milliseconds: <code>open_url</code> / YouTube / Google search, direct <code>open_app</code>, <code>media_control</code>, <code>focus_window</code>, <code>click</code>, <code>type_text</code>, <code>press_keys</code>, and <code>scroll</code>. Every privileged action still asks for UI approval while reserving OpenClaw below for larger multi-step tasks.
+          Supports quick actions (<code>open_url</code>, <code>open_app</code>, <code>focus_window</code>, <code>click</code>, <code>type_text</code>, <code>press_keys</code>, <code>scroll</code>) plus multi-step vision-GUI loops using <code>pc_screenshot</code>, <code>pc_paste_text</code> (with <code>shift+enter</code>), and <code>pc_wait</code>. Granting <em>Allow task (10m)</em> skips repeated prompts during the current task while keeping Blindfold and sensitive-window guards enforced.
         </p>
+        {activeScopes.length > 0 && (
+          <div className="subcard" style={{ marginTop: 10 }}>
+            <div className="subcard-head">
+              <div>
+                <strong>Active task grants ({activeScopes.length})</strong>{' '}
+                <span className="muted">
+                  {activeScopes.map(sc => `${sc.scope} (${sc.task_id.slice(0, 6)})`).join(', ')}
+                </span>
+              </div>
+              <button type="button" disabled={!ready} onClick={() => sidecar.send('agent.revoke_scopes', {})}>Revoke all task grants</button>
+            </div>
+          </div>
+        )}
       </fieldset>
 
       <fieldset>
@@ -166,6 +230,7 @@ export function AgentPanel({ ready }: { ready: boolean }) {
           <div className="form-grid sampling">
             <label>Gateway URL<input value={ocUrl} onChange={e => setOcUrl(e.target.value)} placeholder="http://127.0.0.1:18800" required/></label>
             <label>OpenClaw model<input value={ocModel} onChange={e => setOcModel(e.target.value)} placeholder="openclaw/default" required/></label>
+            <label>Timeout (sec, 60–3600)<input type="number" min={60} max={3600} value={ocTimeout} onChange={e => setOcTimeout(Number(e.target.value))} required/></label>
             <label>Gateway token<input type="password" autoComplete="new-password" value={ocToken} onChange={e => setOcToken(e.target.value)} placeholder={(settings.openclaw_token || openclaw?.has_token) ? 'Token saved / detected · enter to replace' : 'Optional (or OPENCLAW_TOKEN / .openclaw_token)'}/></label>
           </div>
           <div className="feature-buttons" style={{ marginBottom: 14 }}>
@@ -177,6 +242,7 @@ export function AgentPanel({ ready }: { ready: boolean }) {
           <div className="inline-row">
             <input value={ocGoal} onChange={e => setOcGoal(e.target.value)} maxLength={4000} placeholder="Tell OpenClaw what to do on your computer (e.g. Open browser and check...)"/>
             <button type="submit" className="primary" disabled={!ready || !settings.openclaw_enabled || !!openclaw?.running || !ocGoal.trim()}>Run with OpenClaw</button>
+            {openclaw?.running && <button type="button" disabled={!ready} onClick={() => sidecar.send('agent.openclaw_cancel', {})}>Cancel task</button>}
           </div>
         </form>
         {openclaw?.last_result && (
@@ -189,8 +255,24 @@ export function AgentPanel({ ready }: { ready: boolean }) {
 
       <fieldset>
         <legend>MCP servers &amp; tools ({agent.mcp_servers.length} servers · {agent.mcp_tools.length} tools)</legend>
+        <div className="feature-buttons" style={{ marginBottom: 8 }}>
+          {MCP_PRESETS.map(preset => (
+            <button
+              key={preset.name}
+              type="button"
+              onClick={() => {
+                setMcpName(preset.name);
+                setMcpCmd(preset.command);
+                setMcpArgs(preset.args);
+                setMcpTimeout(preset.timeout);
+              }}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
         <p className="muted">
-          Tip: for fast browser DOM automation without OpenClaw&apos;s gateway latency, add Playwright MCP (command <code>npx</code>, args <code>-y @playwright/mcp@latest</code>).
+          To attach Chrome DevTools MCP directly to your logged-in Chrome tabs (Kaggle, Colab, GitHub), start Chrome with <code>chrome.exe --remote-debugging-port=9222</code>, pick the preset above, and click <strong>Add MCP server</strong> → <strong>Connect</strong>.
         </p>
         {agent.mcp_servers.map(srv => (
           <div key={srv.id} className="subcard">
@@ -318,7 +400,7 @@ export function AgentPanel({ ready }: { ready: boolean }) {
         {state.lastVisionShot && (
           <div>
             <p className="muted">Captured {state.lastVisionShot.width}×{state.lastVisionShot.height} ({Math.round(state.lastVisionShot.bytes / 1024)} KiB) under task {state.lastVisionShot.task_id.slice(0, 8)} — grant revoked.</p>
-            <img src={`data:${state.lastVisionShot.mime};base64,${state.lastVisionShot.data_base64}`} alt="Scoped screen capture" style={{ maxWidth: 360, borderRadius: 10, border: '1px solid #35394c' }}/>
+            <img src={`data:${state.lastVisionShot.mime};base64,${state.lastVisionShot.data_base64}`} alt="Scoped screen capture" className="message-image" style={{ maxWidth: 360 }}/>
           </div>
         )}
       </fieldset>
@@ -365,9 +447,10 @@ export function AgentApprovalToast() {
       <h3>{approval.tool}</h3>
       {approval.reason && <p className="muted">{approval.reason}</p>}
       <pre>{JSON.stringify(approval.arguments, null, 2)}</pre>
-      <p className="muted">Call {approval.call_id.slice(0, 8)} · Task {approval.task_id.slice(0, 8)} · One-time scoped grant</p>
+      <p className="muted">Call {approval.call_id.slice(0, 8)} · Task {approval.task_id.slice(0, 8)} · Scope: {approval.scope}</p>
       <div className="feature-buttons">
         <button className="primary" onClick={() => sidecar.send('agent.approval_decide', { call_id: approval.call_id, allow: true })}>Allow once</button>
+        <button onClick={() => sidecar.send('agent.approval_decide', { call_id: approval.call_id, allow: true, grant_scope_sec: 600 })}>Allow task (10m)</button>
         <button onClick={() => sidecar.send('agent.approval_decide', { call_id: approval.call_id, allow: false })}>Deny</button>
       </div>
     </div>

@@ -45,12 +45,16 @@ class AgentRuntime:
     def view(self) -> dict[str, Any]:
         return {
             "approvals": self.broker.pending_views(),
+            "active_scopes": self.broker.active_scope_views(),
             "mcp_servers": self.mcp.server_statuses(),
             "mcp_tools": self.mcp.list_tools(),
             "triggers": self.hub.store.list_heartbeat_triggers(),
             "tasks": self.hub.store.list_agent_tasks(40),
             "openclaw": self.openclaw.view(),
         }
+
+    def cancel_openclaw(self) -> bool:
+        return self.openclaw.cancel_current()
 
     def launch_openclaw_task(
         self,

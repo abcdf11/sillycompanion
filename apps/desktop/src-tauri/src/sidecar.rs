@@ -113,6 +113,16 @@ pub fn fail(app: &AppHandle, error: String) { status(app, "crashed", Some(error)
 pub fn stop(app: &AppHandle) {
     if let Ok(mut slot) = app.state::<SidecarState>().child.lock() {
         if let Some(mut child) = slot.take() {
+            drop(child.stdin.take());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let pid = child.id().to_string();
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid])
+                    .creation_flags(0x08000000)
+                    .status();
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
