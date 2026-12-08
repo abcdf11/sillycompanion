@@ -44,6 +44,9 @@ jobs:
             bundles: deb,appimage
 
     runs-on: ${{ matrix.os }}
+    env:
+      # `secrets` cannot be used in a step `if:`; expose a boolean instead.
+      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -82,7 +85,7 @@ jobs:
         run: npm run build -- --bundles ${{ matrix.bundles }}
 
       - name: Optional Windows Authenticode sign (signtool)
-        if: matrix.platform == 'windows' && secrets.WINDOWS_CERT_PFX_BASE64 != ''
+        if: matrix.platform == 'windows' && env.HAS_WINDOWS_CERT == 'true'
         shell: pwsh
         env:
           PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
